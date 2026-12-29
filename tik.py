@@ -39,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from urllib.parse import quote, urlparse
 
@@ -126,6 +127,17 @@ PROVIDERS = {
         },
         "style": "bright_green",
         "kinds": ("follow", "like", "view"),
+    },
+    "zefame": {
+        "name": "Zefame",
+        "short": "ZF",
+        "base": "https://zefame.com",
+        "landings": {
+            "follow": "/en/free-tiktok-followers",
+            "like": "/en/free-tiktok-likes",
+        },
+        "style": "bright_blue",
+        "kinds": ("follow", "like"),
     },
 }
 STATE_FILE = "tik_state.json"
@@ -4371,6 +4383,165 @@ class FameVisoTik(Tik):
         return self._submit_fameviso(kind, target_url)
 
 
+class ZefameTik(Tik):
+    """Client tăng Follow (+10/24h) & Tim (+10/30p Unlimited) TikTok thật qua Zefame (api.zefame.com)."""
+
+    API_URL = "https://api.zefame.com/api_free.php"
+    DEFAULT_SITEKEY = "0x4AAAAAACWzOmyoRZoUyJWP"
+    SERVICES = {
+        "follow": (228, "/en/free-tiktok-followers", 10, 86400),
+        "like": (232, "/en/free-tiktok-likes", 10, 1800),
+    }
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 16,
+        timeout: int = 18,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://zefame.com",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="zefame",
+            landings={k: v[1] for k, v in self.SERVICES.items()},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "zefame-api"
+
+    def _solve_turnstile(self, page_url: str, proxy: str | None = None) -> str:
+        solver = self.hc_solver
+        if solver is None or not solver.enabled:
+            raise RuntimeError("Zefame cần Turnstile solver (--turnstile ez/camoufox/capmonster)")
+        hc_sem = HC_SEM
+        if hc_sem is not None and not _sem_acquire_stop(hc_sem):
+            raise RuntimeError("Đã dừng")
+        try:
+            return solver.solve(self.DEFAULT_SITEKEY, page_url, "", proxy=proxy)
+        except Exception as e:
+            raise RuntimeError(f"Không giải được Turnstile Zefame ({solver.describe()}): {e}") from e
+        finally:
+            if hc_sem is not None:
+                hc_sem.release()
+
+    def _submit_zefame(self, kind: str, target_link: str, username: str = "", vid: str = "") -> dict:
+        if kind not in self.SERVICES:
+            raise ApiError(400, {"code": "unsupported", "message": f"Zefame hiện bật cho Follow và Like (không bật {kind})"})
+        svc_id, page_path, default_qty, default_cd = self.SERVICES[kind]
+        page_url = self.base + page_path
+        ep = self._pick_endpoint()
+        dev_uuid = str(uuid.uuid4())
+        hdrs = {
+            "User-Agent": self._desktop_ua,
+            "Accept": "application/json, text/plain, */*",
+            "Origin": self.base,
+            "Referer": page_url,
+        }
+        s = requests.Session()
+        s.headers.update(hdrs)
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+
+        # Bước 1: Check cooldown trước (0 tốn Turnstile)
+        chk_params: dict = {"action": "check", "device": dev_uuid, "service": svc_id}
+        if kind == "follow":
+            chk_params["username"] = clean_name(username)
+        else:
+            chk_params["videoId"] = str(vid).strip()
+
+        try:
+            r_chk = s.get(self.API_URL, params=chk_params, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng Zefame check: {e}") from e
+
+        try:
+            d_chk = r_chk.json() if r_chk.text else {}
+        except ValueError:
+            d_chk = {}
+        data_chk = (d_chk.get("data") or {}) if isinstance(d_chk, dict) else {}
+        if isinstance(d_chk, dict) and (d_chk.get("success") is False or data_chk.get("allowed") is False):
+            tl = float(data_chk.get("timeLeft") or 0)
+            msg = str(data_chk.get("message") or d_chk.get("message") or "Zefame cooldown")
+            if tl > 0 or any(w in msg.lower() for w in ("patienter", "wait", "cooldown", "limit", "min", "hour")):
+                wait_s = tl if tl > 0 else _parse_wait_seconds(msg, default_sec=float(default_cd))
+                raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(30.0, wait_s), "message": msg}, msg)
+            raise ApiError(400, {"code": "zefame_check_err", "message": msg}, msg)
+
+        # Bước 2: Giải Turnstile và gửi đơn
+        ts_tok = self._solve_turnstile(page_url, proxy=ep.proxy)
+        if STOP.is_set():
+            raise RuntimeError("Đã dừng")
+
+        payload: dict = {
+            "service": svc_id,
+            "link": target_link,
+            "uuid": dev_uuid,
+            "cf_token": ts_tok,
+        }
+        if kind == "follow":
+            payload["username"] = clean_name(username)
+        else:
+            payload["videoId"] = str(vid).strip()
+
+        try:
+            r_ord = s.post(self.API_URL + "?action=order", data=payload, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng Zefame order: {e}") from e
+
+        try:
+            d_ord = r_ord.json() if r_ord.text else {}
+        except ValueError:
+            d_ord = {}
+
+        if r_ord.ok and isinstance(d_ord, dict) and d_ord.get("success") is True:
+            odata = d_ord.get("data") or {}
+            nxt = as_epoch(odata.get("nextAvailable"))
+            if not nxt or nxt <= time.time():
+                nxt = time.time() + float(default_cd)
+            return {"status": "success", "delivery": {"amount": default_qty}, "next_at": nxt}
+
+        msg_err = str((d_ord or {}).get("message") or r_ord.text[:180] or f"HTTP {r_ord.status_code}")
+        low_e = msg_err.lower()
+        if r_ord.status_code == 409 or "pause" in low_e:
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + 3600.0, "message": msg_err}, msg_err)
+        if any(w in low_e for w in ("turnstile", "captcha", "cf_token", "verification")):
+            raise RuntimeError(f"Không giải được Turnstile Zefame: {msg_err}")
+        if any(w in low_e for w in ("patienter", "wait", "cooldown", "limit", "already")):
+            odata = (d_ord or {}).get("data") or {}
+            tl = float(odata.get("timeLeft") or 0)
+            wait_s = tl if tl > 0 else _parse_wait_seconds(msg_err, default_sec=float(default_cd))
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(30.0, wait_s), "message": msg_err}, msg_err)
+        raise ApiError(r_ord.status_code or 400, {"code": "zefame_error", "message": msg_err}, msg_err)
+
+    def send_follow(self, username: str, amount: int = 0) -> dict:
+        uname = clean_name(username)
+        return self._submit_zefame("follow", f"https://www.tiktok.com/@{uname}", username=uname)
+
+    def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
+        if kind != "like":
+            raise ApiError(400, {"code": "unsupported", "message": "Zefame hiện chỉ bật Follow và Like"})
+        vid = str(aweme_id or video_id(raw_url) or "").strip()
+        if raw_url and raw_url.lower().startswith("http") and "tiktok.com/" in raw_url.lower():
+            target_url = raw_url.split("?")[0]
+        elif username and vid:
+            target_url = f"https://www.tiktok.com/@{clean_name(username)}/video/{vid}"
+        else:
+            target_url = f"https://www.tiktok.com/@x/video/{vid}"
+        return self._submit_zefame("like", target_url, username=username, vid=vid)
+
+
 # ---------- trạng thái & đọc đầu vào ----------
 SAVE_FIELDS = (
     "target_id",
@@ -5593,6 +5764,9 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     elif cli.provider == "fameviso":
         t["verify_at"] = min(wake - 2.0, time.time() + 120.0) if (wake - time.time()) > 130.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 360.0) if (wake - time.time()) > 370.0 else 0.0
+    elif cli.provider == "zefame":
+        t["verify_at"] = min(wake - 2.0, time.time() + 90.0) if (wake - time.time()) > 100.0 else 0.0
+        t["recheck_at"] = min(wake - 5.0, time.time() + 240.0) if (wake - time.time()) > 250.0 else 0.0
     else:
         t["verify_at"] = min(wake - 2.0, time.time() + 18.0) if (wake - time.time()) > 22.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 75.0) if (wake - time.time()) > 85.0 else 0.0
@@ -5967,11 +6141,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
     w = (web_opt or "ask").strip().lower()
     if w == "ask" and sys.stdin.isatty():
         print(
-            "Chọn chế độ web: [1] Cả 4 web (TikFollowers + TikFames + Leofame + FameViso)  "
-            "[2] Chỉ TikFollowers  [3] Chỉ TikFames  [4] Chỉ Leofame (FL+View)  [5] Chỉ FameViso (FL)"
+            "Chọn chế độ web: [1] Cả 5 web (TikFollowers + TikFames + Leofame + FameViso + Zefame)  "
+            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame"
         )
         try:
-            ans = input("Chế độ [1/2/3/4/5] (1): ").strip().lower()
+            ans = input("Chế độ [1/2/3/4/5/6] (1): ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "1"
         if ans in ("2", "tikfollowers"):
@@ -5982,6 +6156,8 @@ def resolve_web_providers(web_opt: str) -> list[str]:
             w = "leofame"
         elif ans in ("5", "fameviso"):
             w = "fameviso"
+        elif ans in ("6", "zefame"):
+            w = "zefame"
         else:
             w = "all"
     if w in ("2", "tikfollowers"):
@@ -5992,7 +6168,9 @@ def resolve_web_providers(web_opt: str) -> list[str]:
         return ["leofame"]
     if w in ("5", "fameviso"):
         return ["fameviso"]
-    return ["tikfollowers", "tikfames", "leofame", "fameviso"]
+    if w in ("6", "zefame"):
+        return ["zefame"]
+    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame"]
 
 
 def resolve_video_mode(mode_opt: str, entries: list[str], video_mode_opt: str = "ask") -> str:
@@ -6044,9 +6222,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--web",
-        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "1", "2", "3", "4", "5"),
+        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "1", "2", "3", "4", "5", "6"),
         default="ask",
-        help="all/both (cả 4 web) / tikfollowers / tikfames / leofame / fameviso",
+        help="all/both (cả 5 web) / tikfollowers / tikfames / leofame / fameviso / zefame",
     )
     ap.add_argument("-u", "--user", help="username hoặc link TikTok (nhiều mục tiêu cách nhau dấu phẩy)")
     ap.add_argument("-f", "--file", default="", help=f"file danh sách mục tiêu (mặc định tự đọc {LIST_FILE} nếu có)")
@@ -6232,6 +6410,14 @@ def main() -> int:
                 proxy_rotate=opts.proxy_rotate,
             )
             continue
+        if prov == "zefame":
+            CLIENTS["zefame"] = ZefameTik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
         cli = Tik(
             base=opts.base if (opts.base != BASE and len(opts.providers) == 1) else meta["base"],
             token=opts.token,
@@ -6274,7 +6460,7 @@ def main() -> int:
 
     for prov in opts.providers:
         meta = PROVIDERS[prov]
-        if prov in ("leofame", "fameviso"):
+        if prov in ("leofame", "fameviso", "zefame"):
             active_providers.append(prov)
             continue
         cli = tok_clients[prov]
