@@ -1,0 +1,10 @@
+.venv*/
+__pycache__/
+*.pyc
+*.bak
+proxies.txt
+leofame_proxies.txt
+tik_token_cache.json
+tik_state.json
+ket_qua_tik_*.csv
+*.log

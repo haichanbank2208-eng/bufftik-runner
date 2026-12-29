@@ -1,0 +1,74 @@
+name: BuffTik 24x7 Runner
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Tu dong chay moi 6 gio (00:00, 06:00, 12:00, 18:00 UTC) de noi phien 24/7
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: bufftik-runner
+  cancel-in-progress: false
+
+jobs:
+  run-bufftik:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Cache Camoufox & pip
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/camoufox
+            ~/.cache/pip
+          key: camoufox-linux-py310-v1
+
+      - name: Restore tik_state.json
+        uses: actions/cache@v4
+        with:
+          path: tik_state.json
+          key: tik-state-${{ github.run_id }}
+          restore-keys: |
+            tik-state-
+
+      - name: Install system dependencies (Xvfb & Firefox GTK libs)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libdbus-glib-1-2 libxt6 libx11-xcb1 libnss3 libasound2t64 || \
+          sudo apt-get install -y xvfb xauth libgtk-3-0 libdbus-glib-1-2 libxt6 libx11-xcb1 libnss3 libasound2
+
+      - name: Install Python dependencies & Camoufox
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests rich "requests[socks]" "camoufox[geoip]" playwright browserforge nodriver
+          python -m camoufox fetch
+
+      - name: Run tik.py (4 Web ALL MAX SPEED for 5h30m)
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONIOENCODING: "utf-8"
+          PYTHONUTF8: "1"
+          FL_TURNSTILE_VERBOSE: "0"
+        run: |
+          timeout --signal=SIGINT 330m \
+            xvfb-run -a -s "-screen 0 1280x900x24" \
+            python -u tik.py -m auto --video-mode like+view --web all --turnstile camoufox --stagger 0 --pace 0.2 --no-sync -f tt.txt --plain || true
+
+      - name: Upload CSV report & state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ket-qua-tik-${{ github.run_id }}
+          path: |
+            ket_qua_tik_*.csv
+            tik_state.json
+          if-no-files-found: ignore
