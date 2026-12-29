@@ -1,9 +1,9 @@
-# Huong dan dat muc tieu:
-# - Link profile / username -> tu dong buff Follow (4 web)
-# - Link video/photo -> tu dong buff ca Tim (3 web) + View (4 web)
-# - Muon tang dung so luong (tu bu neu tut), them =+SO o cuoi dong:
-#   VD: follow:_.jinwon=+500   hoac   like:https://www.tiktok.com/@_.jinwon/video/7724350890370452788=+100
+# Danh sach muc tieu (tu dong phan luong cho cum 6 may: 3 Follow + 2 Tim + 1 View)
+# - Link profile / username -> 3 may Follow chay song song
+# - Link video / photo -> 2 may Tim + 1 may View chay song song
 https://www.tiktok.com/@_.jinwon?is_from_webapp=1&sender_device=pc
-both:https://www.tiktok.com/@_.jinwon/photo/7724350890370452788
-https://www.tiktok.com/@my935573?is_from_webapp=1&sender_device=pc
-https://www.tiktok.com/@09.01bo?is_from_webapp=1&sender_device=pc
+https://www.tiktok.com/@_.jinwon/photo/7724350890370452788
+https://www.tiktok.com/@_.jinwon/video/7723630015228923188
+https://www.tiktok.com/@_.jinwon/video/7723518943528258817
+https://www.tiktok.com/@_.jinwon/photo/7722949013107903764
+https://www.tiktok.com/@_.jinwon/video/7722396684277370132

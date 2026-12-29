@@ -1,4 +1,4 @@
-name: BuffTik 24x7 Runner
+name: BuffTik 24x7 Runner (6-Node Cluster)
 
 on:
   workflow_dispatch:
@@ -7,13 +7,36 @@ on:
     - cron: "0 */6 * * *"
 
 concurrency:
-  group: bufftik-runner
+  group: bufftik-cluster
   cancel-in-progress: false
 
 jobs:
-  run-bufftik:
+  worker:
+    name: ${{ matrix.worker }} (${{ matrix.mode }})
     runs-on: ubuntu-latest
     timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - worker: follow-1
+            mode: follow
+            delay: 0
+          - worker: follow-2
+            mode: follow
+            delay: 300
+          - worker: follow-3
+            mode: follow
+            delay: 600
+          - worker: like-1
+            mode: like
+            delay: 0
+          - worker: like-2
+            mode: like
+            delay: 420
+          - worker: view-1
+            mode: view
+            delay: 60
 
     steps:
       - name: Checkout repository
@@ -32,13 +55,13 @@ jobs:
             ~/.cache/pip
           key: camoufox-linux-py310-v1
 
-      - name: Restore tik_state.json
+      - name: Restore worker state
         uses: actions/cache@v4
         with:
           path: tik_state.json
-          key: tik-state-${{ github.run_id }}
+          key: tik-state-${{ matrix.worker }}-${{ github.run_id }}
           restore-keys: |
-            tik-state-
+            tik-state-${{ matrix.worker }}-
 
       - name: Install system dependencies (Xvfb & Firefox GTK libs)
         run: |
@@ -52,22 +75,74 @@ jobs:
           pip install requests rich "requests[socks]" "camoufox[geoip]" playwright browserforge nodriver
           python -m camoufox fetch
 
-      - name: Run tik.py (4 Web ALL MAX SPEED for 5h30m)
+      - name: Prepare filtered targets for ${{ matrix.mode }}
+        env:
+          WORKER_MODE: ${{ matrix.mode }}
+        run: |
+          python - <<'PY'
+          import os, re
+
+          mode = os.environ["WORKER_MODE"].strip().lower()
+          out = []
+          with open("tt.txt", encoding="utf-8-sig") as f:
+              for raw in f:
+                  s = raw.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  m = re.match(r"^(follow|like|likes|view|views|both|all)\s*[:|]\s*(.+)$", s, re.I)
+                  prefix = m.group(1).lower() if m else ""
+                  val = m.group(2).strip() if m else s
+                  is_vid = bool(re.search(r"/(?:video|photo)/\d+|vt\.tiktok\.com|vm\.tiktok\.com", val, re.I))
+                  if mode == "follow":
+                      if prefix in ("like", "likes", "view", "views"):
+                          continue
+                      if not is_vid or prefix == "follow":
+                          out.append(val)
+                  else:
+                      if prefix == "follow":
+                          continue
+                      if mode == "like" and prefix in ("view", "views"):
+                          continue
+                      if mode == "view" and prefix in ("like", "likes"):
+                          continue
+                      if is_vid:
+                          out.append(val)
+
+          with open("targets_worker.txt", "w", encoding="utf-8") as f:
+              for line in dict.fromkeys(out):
+                  f.write(line + "\n")
+          print(f"[{mode}] Prepared {len(dict.fromkeys(out))} targets:")
+          for line in dict.fromkeys(out):
+              print("  -", line)
+          PY
+
+      - name: Stagger start (${{ matrix.delay }}s)
+        if: matrix.delay > 0
+        run: |
+          echo "Lech pha khoi dong ${{ matrix.delay }}s cho ${{ matrix.worker }}..."
+          sleep ${{ matrix.delay }}
+
+      - name: Run ${{ matrix.worker }} (${{ matrix.mode }} - 4 Web MAX SPEED)
         env:
           PYTHONUNBUFFERED: "1"
           PYTHONIOENCODING: "utf-8"
           PYTHONUTF8: "1"
           FL_TURNSTILE_VERBOSE: "0"
+          WORKER_MODE: ${{ matrix.mode }}
         run: |
-          timeout --signal=SIGINT 330m \
+          if [ ! -s targets_worker.txt ]; then
+            echo "Khong co muc tieu phu hop cho che do $WORKER_MODE trong tt.txt"
+            exit 0
+          fi
+          timeout --signal=SIGINT 315m \
             xvfb-run -a -s "-screen 0 1280x900x24" \
-            python -u tik.py -m auto --video-mode like+view --web all --turnstile camoufox --stagger 0 --pace 0.2 --no-sync -f tt.txt --plain || true
+            python -u tik.py -m "$WORKER_MODE" --web all --turnstile camoufox --stagger 0 --pace 0.2 --no-sync -f targets_worker.txt --plain || true
 
       - name: Upload CSV report & state
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ket-qua-tik-${{ github.run_id }}
+          name: ket-qua-${{ matrix.worker }}-${{ github.run_id }}
           path: |
             ket_qua_tik_*.csv
             tik_state.json
