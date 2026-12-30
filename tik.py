@@ -154,6 +154,19 @@ PROVIDERS = {
         "style": "bright_cyan",
         "kinds": ("follow", "like", "view", "fb_follow"),
     },
+    "junglesmm": {
+        "name": "JungleSMM",
+        "short": "JG",
+        "base": "https://junglesmm.com",
+        "landings": {
+            "follow": "/free-tiktok-followers",
+            "like": "/free-tiktok-likes",
+            "view": "/free-tiktok-views",
+            "fb_follow": "/free-facebook-followers",
+        },
+        "style": "green",
+        "kinds": ("follow", "like", "view", "fb_follow"),
+    },
 }
 STATE_FILE = "tik_state.json"
 LIST_FILE = "tt.txt"
@@ -4766,6 +4779,113 @@ class SmmPanelTik(Tik):
         return self._submit_smmpanel(kind, target_url)
 
 
+class JungleSmmTik(Tik):
+    """Client tăng Follow (+10), Like (+10), View (+100) TikTok & FB Follow (+10) qua JungleSMM (free.socialprovider.net/api/jungle, 0 cần Turnstile)."""
+
+    API_URL = "https://free.socialprovider.net/api/jungle"
+    SERVICES = {
+        "follow": ("/free-tiktok-followers", "4536", 10, 86400),
+        "like": ("/free-tiktok-likes", "5353", 10, 86400),
+        "view": ("/free-tiktok-views", "787", 100, 86400),
+        "fb_follow": ("/free-facebook-followers", "2104", 10, 86400),
+    }
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 16,
+        timeout: int = 18,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://junglesmm.com",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="junglesmm",
+            landings={k: v[0] for k, v in self.SERVICES.items()},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "junglesmm-free"
+
+    def _submit_jungle(self, kind: str, target_link: str) -> dict:
+        if kind not in self.SERVICES:
+            raise ApiError(400, {"code": "unsupported", "message": f"JungleSMM không hỗ trợ {kind}"})
+        page_path, sid, default_qty, default_cd = self.SERVICES[kind]
+        page_url = self.base + page_path
+        ep = self._pick_endpoint()
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": self._desktop_ua,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": self.base,
+                "Referer": page_url,
+                "X-Panel-Referer": page_url,
+                "X-Panel-Origin": self.base,
+            }
+        )
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+        try:
+            r = s.post(
+                self.API_URL,
+                json={
+                    "link": target_link,
+                    "quantity": str(default_qty),
+                    "provider_service_id": sid,
+                    "username": "guest",
+                },
+                timeout=(6.0, float(self.timeout)),
+            )
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng JungleSMM: {e}") from e
+
+        try:
+            data = r.json() if r.text else {}
+        except ValueError:
+            data = {}
+        if r.ok and isinstance(data, dict) and str(data.get("status") or "").lower() == "success":
+            return {"status": "success", "delivery": {"amount": default_qty}, "next_at": time.time() + float(default_cd)}
+
+        msg = str((data or {}).get("message") or r.text[:160] or f"HTTP {r.status_code}")
+        low = msg.lower()
+        if any(w in low for w in ("already placed", "already", "limit", "wait", "cooldown", "48", "24", "hour")):
+            wait_s = _parse_wait_seconds(msg, default_sec=float(default_cd))
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(3600.0, wait_s), "message": msg}, msg)
+        raise ApiError(r.status_code or 400, {"code": "junglesmm_error", "message": msg}, msg)
+
+    def send_follow(self, username: str, amount: int = 0) -> dict:
+        uname = clean_name(username)
+        return self._submit_jungle("follow", f"https://www.tiktok.com/@{uname}")
+
+    def send_fb_follow(self, raw_url: str, amount: int = 0) -> dict:
+        fb_url, _ = clean_fb_target(raw_url)
+        return self._submit_jungle("fb_follow", fb_url or raw_url)
+
+    def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
+        if kind not in ("like", "view"):
+            raise ApiError(400, {"code": "unsupported", "message": f"JungleSMM không hỗ trợ {kind}"})
+        vid = str(aweme_id or video_id(raw_url) or "").strip()
+        if raw_url and raw_url.lower().startswith("http") and "tiktok.com/" in raw_url.lower():
+            target_url = raw_url.split("?")[0]
+        elif username and vid:
+            target_url = f"https://www.tiktok.com/@{clean_name(username)}/video/{vid}"
+        else:
+            target_url = f"https://www.tiktok.com/@x/video/{vid}"
+        return self._submit_jungle(kind, target_url)
+
+
 # ---------- trạng thái & đọc đầu vào ----------
 SAVE_FIELDS = (
     "target_id",
@@ -6041,7 +6161,7 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     elif cli.provider == "leofame":
         t["verify_at"] = min(wake - 2.0, time.time() + 750.0) if (wake - time.time()) > 760.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 960.0) if (wake - time.time()) > 970.0 else 0.0
-    elif cli.provider in ("fameviso", "smmpanel"):
+    elif cli.provider in ("fameviso", "smmpanel", "junglesmm"):
         t["verify_at"] = min(wake - 2.0, time.time() + 120.0) if (wake - time.time()) > 130.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 360.0) if (wake - time.time()) > 370.0 else 0.0
     elif cli.provider == "zefame":
@@ -6437,11 +6557,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
     w = (web_opt or "ask").strip().lower()
     if w == "ask" and sys.stdin.isatty():
         print(
-            "Chọn chế độ web: [1] Cả 6 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel)  "
-            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel"
+            "Chọn chế độ web: [1] Cả 7 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel + JungleSMM)  "
+            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel  [8] JungleSMM"
         )
         try:
-            ans = input("Chế độ [1/2/3/4/5/6/7] (1): ").strip().lower()
+            ans = input("Chế độ [1/2/3/4/5/6/7/8] (1): ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "1"
         if ans in ("2", "tikfollowers"):
@@ -6456,6 +6576,8 @@ def resolve_web_providers(web_opt: str) -> list[str]:
             w = "zefame"
         elif ans in ("7", "smmpanel"):
             w = "smmpanel"
+        elif ans in ("8", "junglesmm"):
+            w = "junglesmm"
         else:
             w = "all"
     if w in ("2", "tikfollowers"):
@@ -6470,7 +6592,9 @@ def resolve_web_providers(web_opt: str) -> list[str]:
         return ["zefame"]
     if w in ("7", "smmpanel"):
         return ["smmpanel"]
-    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel"]
+    if w in ("8", "junglesmm"):
+        return ["junglesmm"]
+    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm"]
 
 
 def resolve_video_mode(mode_opt: str, entries: list[str], video_mode_opt: str = "ask") -> str:
@@ -6522,9 +6646,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--web",
-        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "1", "2", "3", "4", "5", "6", "7"),
+        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "1", "2", "3", "4", "5", "6", "7", "8"),
         default="ask",
-        help="all/both (cả 6 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel",
+        help="all/both (cả 7 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel / junglesmm",
     )
     ap.add_argument("-u", "--user", help="username hoặc link TikTok (nhiều mục tiêu cách nhau dấu phẩy)")
     ap.add_argument("-f", "--file", default="", help=f"file danh sách mục tiêu (mặc định tự đọc {LIST_FILE} nếu có)")
@@ -6726,6 +6850,14 @@ def main() -> int:
                 proxy_rotate=opts.proxy_rotate,
             )
             continue
+        if prov == "junglesmm":
+            CLIENTS["junglesmm"] = JungleSmmTik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
         cli = Tik(
             base=opts.base if (opts.base != BASE and len(opts.providers) == 1) else meta["base"],
             token=opts.token,
@@ -6768,7 +6900,7 @@ def main() -> int:
 
     for prov in opts.providers:
         meta = PROVIDERS[prov]
-        if prov in ("leofame", "fameviso", "zefame", "smmpanel"):
+        if prov in ("leofame", "fameviso", "zefame", "smmpanel", "junglesmm"):
             active_providers.append(prov)
             continue
         cli = tok_clients[prov]
