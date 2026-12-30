@@ -124,9 +124,10 @@ PROVIDERS = {
             "follow": "/free-tiktok-followers/",
             "like": "/free-tiktok-likes/",
             "view": "/free-tiktok-views/",
+            "fb_follow": "/free-facebook-followers/",
         },
         "style": "bright_green",
-        "kinds": ("follow", "like", "view"),
+        "kinds": ("follow", "like", "view", "fb_follow"),
     },
     "zefame": {
         "name": "Zefame",
@@ -135,9 +136,10 @@ PROVIDERS = {
         "landings": {
             "follow": "/en/free-tiktok-followers",
             "like": "/en/free-tiktok-likes",
+            "fb_follow": "/en/free-facebook-followers",
         },
         "style": "bright_blue",
-        "kinds": ("follow", "like"),
+        "kinds": ("follow", "like", "fb_follow"),
     },
 }
 STATE_FILE = "tik_state.json"
@@ -463,7 +465,7 @@ def split_entry_goal(raw: str) -> tuple[str, int, str]:
 
 def split_entry_prefix(raw: str) -> tuple[str | None, str]:
     s, _, _ = split_entry_goal(raw)
-    m = re.match(r"^(follow|like|likes|view|views|both|all)\s*[:|]\s*(.+)$", s, re.I)
+    m = re.match(r"^(follow|like|likes|view|views|both|all|fb|fb_follow|fbfollow|facebook)\s*[:|]\s*(.+)$", s, re.I)
     if not m:
         return None, s
     tag = m.group(1).lower()
@@ -473,7 +475,88 @@ def split_entry_prefix(raw: str) -> tuple[str | None, str]:
         tag = "view"
     elif tag == "all":
         tag = "both"
+    elif tag in ("fb", "fb_follow", "fbfollow", "facebook"):
+        tag = "fb_follow"
     return tag, m.group(2).strip()
+
+
+def is_facebook_entry(raw: str) -> bool:
+    prefix, s = split_entry_prefix(raw)
+    if prefix == "fb_follow":
+        return True
+    low = (s or "").lower()
+    return bool(re.search(r"(?:^|//|\.)(?:facebook\.com|fb\.com|fb\.watch)(?:/|$)", low))
+
+
+def clean_fb_target(v: str) -> tuple[str, str]:
+    """Chuẩn hoá link/ID Facebook -> (canonical_url, identifier_cho_zefame)."""
+    _, raw = split_entry_prefix(v)
+    s = (raw or "").strip()
+    if not s:
+        return "", ""
+    if "://" not in s and not re.search(r"(?:facebook\.com|fb\.com|fb\.watch)", s, re.I):
+        slug = s.lstrip("@").strip().strip("/")
+        if slug.isdigit():
+            return f"https://www.facebook.com/profile.php?id={slug}", slug
+        return f"https://www.facebook.com/{slug}", slug.lower()
+    if "://" not in s:
+        s = "https://" + s.lstrip("/")
+    try:
+        u = urlparse(s)
+    except Exception:
+        return s, s
+    path = (u.path or "").strip()
+    qs = u.query or ""
+    if path.rstrip("/").lower() == "/profile.php":
+        m_id = re.search(r"(?:^|&)id=(\d+)", qs)
+        if m_id:
+            fid = m_id.group(1)
+            return f"https://www.facebook.com/profile.php?id={fid}", fid
+    if "/share/" in path.lower():
+        clean_share = f"https://www.facebook.com{path.rstrip('/')}"
+        return clean_share, path.strip("/").split("/")[-1]
+    seg = [x for x in path.split("/") if x]
+    if seg:
+        slug = seg[0]
+        return f"https://www.facebook.com/{slug}", slug.lower()
+    return s.split("?")[0], s
+
+
+def _fb_public_followers(fb_url: str) -> tuple[int | None, bool, str]:
+    """Đọc số follow Facebook công khai (best-effort) + giải link /share/ nếu có redirect."""
+    if not fb_url:
+        return None, False, ""
+    try:
+        r = requests.get(
+            fb_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeout=10,
+            allow_redirects=True,
+        )
+        final_url = str(r.url or fb_url)
+        if "/login" in final_url.lower():
+            final_url = fb_url
+        txt = r.text or ""
+        m_exact = re.search(r'"follower_count"\s*:\s*(\d+)|"followers_count"\s*:\s*(\d+)', txt)
+        if m_exact:
+            val = int(next(g for g in m_exact.groups() if g is not None))
+            return val, True, final_url
+        m_meta = re.search(r'([\d.,]+)\s*([KMB])?\s+followers\b', txt, re.I)
+        if m_meta:
+            num_s = m_meta.group(1).replace(",", "")
+            suf = (m_meta.group(2) or "").upper()
+            try:
+                num = float(num_s)
+                mult = {"K": 1000, "M": 1000000, "B": 1000000000}.get(suf, 1)
+                return int(num * mult), (suf == ""), final_url
+            except ValueError:
+                pass
+        return None, False, final_url
+    except Exception:
+        return None, False, fb_url
 
 
 def clean_name(v: str) -> str:
@@ -492,19 +575,28 @@ def video_id(v: str) -> str:
 
 def is_video_entry(raw: str) -> bool:
     _, s = split_entry_prefix(raw)
+    if is_facebook_entry(raw):
+        return False
     low = s.lower()
     return bool(video_id(s) or re.search(r"/(?:video|photo)/", low) or "vt.tiktok.com" in low or "vm.tiktok.com" in low)
 
 
 def detect_kinds(raw: str, mode: str, video_mode: str = "like") -> tuple[list[str], str]:
     prefix, cleaned = split_entry_prefix(raw)
+    m = (mode or "auto").strip().lower()
+    if prefix == "fb_follow" or is_facebook_entry(raw):
+        if m in ("like", "view", "like+view"):
+            return [], cleaned
+        return ["fb_follow"], cleaned
+
     is_vid = is_video_entry(cleaned)
     if prefix == "both":
         return (["like", "view"] if is_vid else ["follow"]), cleaned
     if prefix in ("follow", "like", "view"):
         return [prefix], cleaned
 
-    m = (mode or "auto").strip().lower()
+    if m in ("fb", "fb_follow"):
+        return [], cleaned
     if m == "follow":
         return ["follow"], cleaned
     if m == "like":
@@ -524,11 +616,15 @@ def detect_kinds(raw: str, mode: str, video_mode: str = "like") -> tuple[list[st
 
 
 def detect_kind(raw: str, mode: str, video_mode: str = "like") -> str:
-    return detect_kinds(raw, mode, video_mode)[0][0]
+    kinds, _ = detect_kinds(raw, mode, video_mode)
+    return kinds[0] if kinds else "follow"
 
 
 def target_key(raw: str, kind: str) -> str:
     _, cleaned = split_entry_prefix(raw)
+    if kind == "fb_follow":
+        _, fb_id = clean_fb_target(cleaned)
+        return f"fb_follow:{fb_id.lower()}"
     if kind == "follow":
         return f"follow:{clean_name(cleaned).lower()}"
     vid = video_id(cleaned)
@@ -4166,6 +4262,7 @@ class FameVisoTik(Tik):
         "follow": ("/free-tiktok-followers/", "/themes/vision/part/free-tiktok-followers/submitForm.php", 15, 25),
         "like": ("/free-tiktok-likes/", "/themes/vision/part/free-tiktok-likes/submitForm.php", 15, 5),
         "view": ("/free-tiktok-views/", "/themes/vision/part/free-tiktok-views/submitForm.php", 280, 39),
+        "fb_follow": ("/free-facebook-followers/", "/themes/vision/part/free-facebook-followers/submitForm.php", 17, 10),
     }
 
     def __init__(
@@ -4370,6 +4467,10 @@ class FameVisoTik(Tik):
     def send_follow(self, username: str, amount: int = 0) -> dict:
         return self._submit_fameviso("follow", clean_name(username))
 
+    def send_fb_follow(self, raw_url: str, amount: int = 0) -> dict:
+        fb_url, _ = clean_fb_target(raw_url)
+        return self._submit_fameviso("fb_follow", fb_url or raw_url)
+
     def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
         if kind not in ("like", "view"):
             raise ApiError(400, {"code": "unsupported", "message": f"FameViso không hỗ trợ {kind}"})
@@ -4384,13 +4485,14 @@ class FameVisoTik(Tik):
 
 
 class ZefameTik(Tik):
-    """Client tăng Follow (+10/24h) & Tim (+10/30p Unlimited) TikTok thật qua Zefame (api.zefame.com)."""
+    """Client tăng Follow (+10/24h), Tim (+10/30p Unlimited) & FB Follow (+10/12h) qua Zefame (api.zefame.com)."""
 
     API_URL = "https://api.zefame.com/api_free.php"
     DEFAULT_SITEKEY = "0x4AAAAAACWzOmyoRZoUyJWP"
     SERVICES = {
         "follow": (228, "/en/free-tiktok-followers", 10, 86400),
         "like": (232, "/en/free-tiktok-likes", 10, 1800),
+        "fb_follow": (244, "/en/free-facebook-followers", 10, 43200),
     }
 
     def __init__(
@@ -4456,6 +4558,8 @@ class ZefameTik(Tik):
         chk_params: dict = {"action": "check", "device": dev_uuid, "service": svc_id}
         if kind == "follow":
             chk_params["username"] = clean_name(username)
+        elif kind == "fb_follow":
+            chk_params["username"] = username
         else:
             chk_params["videoId"] = str(vid).strip()
 
@@ -4491,6 +4595,8 @@ class ZefameTik(Tik):
         }
         if kind == "follow":
             payload["username"] = clean_name(username)
+        elif kind == "fb_follow":
+            payload["username"] = username
         else:
             payload["videoId"] = str(vid).strip()
 
@@ -4528,6 +4634,10 @@ class ZefameTik(Tik):
     def send_follow(self, username: str, amount: int = 0) -> dict:
         uname = clean_name(username)
         return self._submit_zefame("follow", f"https://www.tiktok.com/@{uname}", username=uname)
+
+    def send_fb_follow(self, raw_url: str, amount: int = 0) -> dict:
+        fb_url, fb_id = clean_fb_target(raw_url)
+        return self._submit_zefame("fb_follow", fb_url or raw_url, username=fb_id)
 
     def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
         if kind != "like":
@@ -4634,7 +4744,7 @@ def target_goal_limit(t: dict, opts) -> tuple[int, str]:
     if g_val > 0 and g_mode in ("delta", "abs"):
         return g_val, g_mode
     kind = t.get("kind") or "follow"
-    if kind == "follow":
+    if kind in ("follow", "fb_follow"):
         v = int(getattr(opts, "goal_fl", 0) or 0)
     elif kind == "like":
         v = int(getattr(opts, "goal_like", 0) or 0)
@@ -4764,6 +4874,15 @@ def new_task(raw: str, opts, saved: dict, provider: str = "tikfollowers", kind_o
             st = saved.get(k) or (saved.get(tid) or saved.get(uname.lower()) if prov == "tikfollowers" else {}) or {}
         else:
             st = {}
+    elif kind == "fb_follow":
+        fb_url, fb_id = clean_fb_target(cleaned_raw)
+        if not fb_id:
+            return None
+        cleaned_raw = fb_url or cleaned_raw
+        uname = fb_id
+        tid = target_key(cleaned_raw, "fb_follow")
+        k = f"{tid}|{prov}"
+        st = (saved.get(k) or {}) if use_saved else {}
     else:
         tid = target_key(cleaned_raw, kind)
         vid = video_id(cleaned_raw)
@@ -4851,11 +4970,12 @@ def new_task(raw: str, opts, saved: dict, provider: str = "tikfollowers", kind_o
 
 
 def task_label(t: dict) -> str:
-    base_lbl = (
-        f"@{t['username']}"
-        if t["kind"] == "follow"
-        else ((f"@{t['username']} " if t["username"] else "") + (t["aweme_id"] or t["raw"][:40]))
-    )
+    if t["kind"] == "fb_follow":
+        base_lbl = f"FB:{t['username'] or t['raw'][:30]}"
+    elif t["kind"] == "follow":
+        base_lbl = f"@{t['username']}"
+    else:
+        base_lbl = (f"@{t['username']} " if t["username"] else "") + (t["aweme_id"] or t["raw"][:40])
     prov_lbl = t.get("provider_name")
     return f"{base_lbl} ({prov_lbl})" if prov_lbl else base_lbl
 
@@ -4880,12 +5000,13 @@ _KIND_UI = {
     "follow": ("Follow", "bold bright_cyan"),
     "like": ("Like", "bold bright_magenta"),
     "view": ("View", "bold bright_yellow"),
+    "fb_follow": ("FB FL", "bold bright_blue"),
 }
 
 
-def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, int, int, int]:
+def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, int, int, int, int, int]:
     unique_targets: dict[str, tuple[str, int, bool]] = {}
-    api_by_kind = {"follow": 0, "like": 0, "view": 0}
+    api_by_kind = {"follow": 0, "like": 0, "view": 0, "fb_follow": 0}
     dead_count = 0
     for t in tasks:
         if t.get("dead"):
@@ -4899,7 +5020,7 @@ def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, i
 
     real_by_kind = {
         k_name: sum(v for k, v, _ in unique_targets.values() if k == k_name)
-        for k_name in ("follow", "like", "view")
+        for k_name in ("follow", "like", "view", "fb_follow")
     }
     total_targets = len(unique_targets)
     active_targets = sum(1 for _, _, alive in unique_targets.values() if alive)
@@ -4913,10 +5034,14 @@ def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, i
         api_by_kind["like"],
         real_by_kind["view"],
         api_by_kind["view"],
+        real_by_kind["fb_follow"],
+        api_by_kind["fb_follow"],
     )
 
 
 def _target_display_name(t: dict) -> str:
+    if t["kind"] == "fb_follow":
+        return f"fb:{t['username']}" if t.get("username") else (t.get("raw") or "")[:20]
     if t["kind"] in ("like", "view"):
         vid = t.get("aweme_id") or ""
         if t.get("username") and vid:
@@ -4994,6 +5119,8 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
         total_like_api,
         total_view_real,
         total_view_api,
+        total_fb_real,
+        total_fb_api,
     ) = _aggregate_stats(tasks)
     total_ok = sum(t["ok"] for t in tasks)
     total_req = sum(c.requests_made for c in clients.values())
@@ -5065,6 +5192,11 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
         ("FL:", "FL: ", total_follow_real, total_follow_api, "bold bright_green"),
         ("LK:", "Like: ", total_like_real, total_like_api, "bold bright_magenta"),
         ("VW:", "View: ", total_view_real, total_view_api, "bold bright_yellow"),
+        *(
+            (("FB:", "FB: ", total_fb_real, total_fb_api, "bold bright_blue"),)
+            if (total_fb_real > 0 or total_fb_api > 0 or any(x.get("kind") == "fb_follow" for x in tasks))
+            else ()
+        ),
     ):
         stats.append(s_sep, style="dim")
         stats.append(lbl_n if narrow else lbl_w, style="dim")
@@ -5085,7 +5217,7 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
     if "leofame" not in banner_provs and any(t.get("provider") == "leofame" for t in tasks):
         banner_provs.append("leofame")
     for p_key in banner_provs:
-        for k_sub in ("", "follow", "like", "view"):
+        for k_sub in ("", "follow", "like", "view", "fb_follow"):
             pst = pause_snapshot.get(_pause_key(p_key, k_sub)) or {}
             p_until = pst.get("until", 0.0)
             if p_until > now:
@@ -5120,7 +5252,7 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
         padding=(0, 0) if narrow else (0, 1),
     )
 
-    kind_short_map = {"follow": "FL", "like": "LK", "view": "VW"}
+    kind_short_map = {"follow": "FL", "like": "LK", "view": "VW", "fb_follow": "FB"}
     grouped_view = multi_web and not split_mode
     if grouped_view:
         prov_shorts = "/".join(PROVIDERS[p]["short"] for p in providers if p in PROVIDERS)
@@ -5367,14 +5499,34 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
 
 # ---------- xử lý từng mục tiêu ----------
 def need_resolve(t: dict) -> bool:
-    if t["kind"] == "follow":
-        return bool(t["username"]) and not t.get("boot_checked")
+    if t["kind"] in ("follow", "fb_follow"):
+        return bool(t["username"] or t["raw"]) and not t.get("boot_checked")
     return t["kind"] in ("like", "view") and (not t["aweme_id"] or not t.get("boot_checked"))
 
 
 def resolve(cli: Tik, t: dict) -> None:
     t["phase"] = "resolve"
     t["look_tries"] += 1
+    if t["kind"] == "fb_follow":
+        fb_url, fb_id = clean_fb_target(t["raw"])
+        fl, is_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
+        if resolved_url and "/share/" not in resolved_url.lower():
+            u2, id2 = clean_fb_target(resolved_url)
+            if u2 and id2:
+                t["raw"] = u2
+                t["username"] = id2
+        if fl is not None:
+            apply_stat(t, fl, is_exact)
+            t["note"] = ""
+        t["boot_checked"] = True
+        with STATS_LOCK:
+            shared = TARGET_STATS.get(t.get("target_id") or t["key"])
+            if shared is not None:
+                shared["boot_checked"] = True
+                if t.get("username"):
+                    shared["username"] = t["username"]
+        t["phase"] = "init"
+        return
     if t["kind"] == "follow":
         fl, is_exact = cli.check_followers_detail(t["username"], ttl=60.0, force=False)
         if fl is not None:
@@ -5498,7 +5650,7 @@ def _trip_503_breaker(cli: Tik, kind: str = "", reason_tag: str = "503") -> floa
 
 def send_one(cli: Tik, t: dict, opts) -> None:
     kind = t["kind"]
-    unit = "follow" if kind == "follow" else ("view" if kind == "view" else "like")
+    unit = "follow FB" if kind == "fb_follow" else ("follow" if kind == "follow" else ("view" if kind == "view" else "like"))
     label = task_label(t)
 
     gate_fn = getattr(cli, "token_gate_until", None)
@@ -5511,7 +5663,17 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     if t["base_fl"] is None and not t.get("boot_checked"):
         t["phase"] = "resolve"
         t["boot_checked"] = True
-        if kind == "follow":
+        if kind == "fb_follow":
+            fb_url, _ = clean_fb_target(t["raw"])
+            pre, pre_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
+            if resolved_url and "/share/" not in resolved_url.lower():
+                u2, id2 = clean_fb_target(resolved_url)
+                if u2 and id2:
+                    t["raw"] = u2
+                    t["username"] = id2
+            if pre is not None:
+                apply_stat(t, pre, pre_exact)
+        elif kind == "follow":
             pre, pre_exact = cli.check_followers_detail(t["username"], ttl=60.0, force=False)
             if pre is not None:
                 apply_stat(t, pre, pre_exact)
@@ -5550,7 +5712,9 @@ def send_one(cli: Tik, t: dict, opts) -> None:
         say(f"Gửi {opts.amount or 'mặc định'} {unit} -> {label}", "send")
         pre_snapshot = t["cur_fl"] if t["cur_fl"] is not None else t["base_fl"]
         try:
-            if kind == "follow":
+            if kind == "fb_follow":
+                resp = cli.send_fb_follow(t["raw"], opts.amount)
+            elif kind == "follow":
                 resp = cli.send_follow(t["username"], opts.amount)
             else:
                 resp = cli.send_video(unit, t["username"], t["aweme_id"], opts.amount, raw_url=t["raw"])
@@ -5779,7 +5943,21 @@ def refresh_stat(cli: Tik, t: dict, is_final_verify: bool = False) -> None:
     label = task_label(t)
     pre = t.get("verify_pre") if is_final_verify else t.get("cur_fl")
     gave = t.get("verify_expected") or t.get("last_api") or 0
-    if kind == "follow":
+    if kind == "fb_follow":
+        fb_url, _ = clean_fb_target(t["raw"])
+        latest, is_exact, _ = _fb_public_followers(fb_url or t["raw"])
+        if latest is not None and apply_stat(t, latest, is_exact):
+            cur = t["cur_fl"]
+            if isinstance(pre, int) and isinstance(cur, int) and cur > pre:
+                gain = cur - pre
+                t["last_real"] = gain
+                say(f"{label}  thực +{gain} follow FB (Sau: {fmt_num(cur)} | API +{gave})", "ok")
+            elif is_final_verify:
+                t["last_real"] = 0
+                say(f"{label}  FB hiện tại: {fmt_num(cur)} (đang cập nhật tiếp)", "info")
+        elif is_final_verify:
+            say(f"{label}  API báo +{gave} follow FB (FB không hiện số công khai)", "info")
+    elif kind == "follow":
         latest, is_exact = cli.check_followers_detail(t["username"], ttl=25.0, force=False)
         if latest is not None and apply_stat(t, latest, is_exact):
             cur = t["cur_fl"]
@@ -6054,7 +6232,7 @@ def run(clients: dict[str, Tik], opts) -> list[dict]:
 
 def summary(tasks: list[dict], requests_made: int) -> None:
     path = f"ket_qua_tik_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
-    _, _, _, total_follow_real, total_follow_api, total_like_real, total_like_api, total_view_real, total_view_api = _aggregate_stats(tasks)
+    _, _, _, total_follow_real, total_follow_api, total_like_real, total_like_api, total_view_real, total_view_api, total_fb_real, total_fb_api = _aggregate_stats(tasks)
     try:
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
@@ -6120,6 +6298,7 @@ def summary(tasks: list[dict], requests_made: int) -> None:
         CONSOLE.print(
             f"[bold bright_green]FL thực tăng: +{total_follow_real:,}[/bold bright_green]  |  "
             f"[yellow]FL API báo: +{total_follow_api:,}[/yellow]  |  "
+            f"[bold bright_blue]FB FL: +{total_fb_real:,} (API +{total_fb_api:,})[/bold bright_blue]  |  "
             f"[bold bright_cyan]Like thực tăng: +{total_like_real:,} (API +{total_like_api:,})[/bold bright_cyan]  |  "
             f"[bold bright_yellow]View thực tăng: +{total_view_real:,} (API +{total_view_api:,})[/bold bright_yellow]  |  "
             f"Tổng request: [bold]{requests_made}[/bold]  |  Đã lưu: [cyan]{path}[/cyan]"
@@ -6127,11 +6306,12 @@ def summary(tasks: list[dict], requests_made: int) -> None:
     else:
         print(f"\nTỔNG KẾT\n{'loại':<8}{'web':<14}{'mục tiêu':<24}{'lần':>6}{'API':>10}{'Thực':>10}")
         for t in tasks:
-            target = f"@{t['username']}" if t["kind"] == "follow" else (t["aweme_id"] or t["raw"])
+            target = f"fb:{t['username']}" if t["kind"] == "fb_follow" else (f"@{t['username']}" if t["kind"] == "follow" else (t["aweme_id"] or t["raw"]))
             prov_n = t.get("provider_name") or "TikFollowers"
             print(f"{t['kind']:<8}{prov_n:<14}{target[:22]:<24}{t['ok']:>6}{t['api_total']:>+10}{t['real_total']:>+10}")
         print(
             f"FL thực tăng: +{total_follow_real} | FL API báo: +{total_follow_api} | "
+            f"FB FL thực: +{total_fb_real} (API +{total_fb_api}) | "
             f"Like thực tăng: +{total_like_real} (API +{total_like_api}) | "
             f"View thực tăng: +{total_view_real} (API +{total_view_api}) | Tổng request: {requests_made} | Đã lưu: {path}"
         )
@@ -6201,9 +6381,9 @@ def main() -> int:
     ap.add_argument(
         "-m",
         "--mode",
-        choices=("auto", "follow", "like", "view", "like+view"),
+        choices=("auto", "follow", "like", "view", "like+view", "fb", "fb_follow"),
         default="auto",
-        help="auto (profile->FL, video->Tim+View) / follow / like / view / like+view",
+        help="auto (TikTok+FB) / follow (TT+FB FL) / like / view / like+view / fb",
     )
     ap.add_argument(
         "--video-mode",
