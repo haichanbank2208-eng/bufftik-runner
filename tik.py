@@ -4398,7 +4398,7 @@ class FameVisoTik(Tik):
             form_data["request_token"] = req_tok
 
         if st1 == "wait":
-            rem = float(d1.get("remainingTime") or 43200)
+            rem = float(d1.get("remainingTime") or 3600)
             wake = time.time() + max(60.0, rem)
             raise ApiError(429, {"code": "cooldown", "retry_at": wake, "message": f"FameViso chờ {human(rem)}"}, str(d1))
 
@@ -4454,10 +4454,11 @@ class FameVisoTik(Tik):
         except ValueError:
             d2 = {}
         if isinstance(d2, dict) and str(d2.get("status") or "").lower() == "success":
-            return {"status": "success", "delivery": {"amount": qty_est}, "next_at": time.time() + 12 * 3600}
+            cd_after = float(d2.get("remainingTime") or 3600)
+            return {"status": "success", "delivery": {"amount": qty_est}, "next_at": time.time() + max(60.0, cd_after)}
 
         if isinstance(d2, dict) and str(d2.get("status") or "").lower() == "wait":
-            rem = float(d2.get("remainingTime") or 43200)
+            rem = float(d2.get("remainingTime") or 3600)
             wake = time.time() + max(60.0, rem)
             raise ApiError(429, {"code": "cooldown", "retry_at": wake, "message": f"FameViso chờ {human(rem)}"}, str(d2))
 
@@ -4901,6 +4902,8 @@ def new_task(raw: str, opts, saved: dict, provider: str = "tikfollowers", kind_o
         saved_ready_at = max(0.0, float(st.get("ready_at") or 0.0))
     except (TypeError, ValueError):
         saved_ready_at = 0.0
+    if prov == "fameviso" and saved_ready_at > time.time() + 3660.0:
+        saved_ready_at = time.time() + 3660.0
     if isinstance(base_fl, int) and base_fl >= 10000 and not exact_stat:
         base_fl = None
         cur_fl = None
