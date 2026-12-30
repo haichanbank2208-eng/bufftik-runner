@@ -141,6 +141,19 @@ PROVIDERS = {
         "style": "bright_blue",
         "kinds": ("follow", "like", "fb_follow"),
     },
+    "smmpanel": {
+        "name": "SmmPanel",
+        "short": "SP",
+        "base": "https://smm-panel.net",
+        "landings": {
+            "follow": "/free-tiktok-followers",
+            "like": "/free-tiktok-likes",
+            "view": "/free-tiktok-views",
+            "fb_follow": "/free-facebook-followers",
+        },
+        "style": "bright_cyan",
+        "kinds": ("follow", "like", "view", "fb_follow"),
+    },
 }
 STATE_FILE = "tik_state.json"
 LIST_FILE = "tt.txt"
@@ -4653,6 +4666,106 @@ class ZefameTik(Tik):
         return self._submit_zefame("like", target_url, username=username, vid=vid)
 
 
+class SmmPanelTik(Tik):
+    """Client tăng Follow (+25/24h), Like (+25/24h), View (+25/24h) TikTok & FB Follow (+25/24h) qua smm-panel.net (0 cần Turnstile)."""
+
+    API_URL = "https://app.smm-panel.net/api/free"
+    SLUGS = {
+        "follow": ("free-tiktok-followers", 25, 86400),
+        "like": ("free-tiktok-likes", 25, 86400),
+        "view": ("free-tiktok-views", 25, 86400),
+        "fb_follow": ("free-facebook-followers", 25, 86400),
+    }
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 16,
+        timeout: int = 18,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://smm-panel.net",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="smmpanel",
+            landings={k: "/" + v[0] for k, v in self.SLUGS.items()},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "smmpanel-free"
+
+    def _submit_smmpanel(self, kind: str, target_link: str) -> dict:
+        if kind not in self.SLUGS:
+            raise ApiError(400, {"code": "unsupported", "message": f"SmmPanel không hỗ trợ {kind}"})
+        slug, default_qty, default_cd = self.SLUGS[kind]
+        page_url = f"{self.base}/{slug}"
+        ep = self._pick_endpoint()
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": self._desktop_ua,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": self.base,
+                "Referer": page_url,
+            }
+        )
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+        try:
+            r = s.post(
+                f"{self.API_URL}?action=submit&slug={slug}",
+                json={"link": target_link},
+                timeout=(6.0, float(self.timeout)),
+            )
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng SmmPanel: {e}") from e
+
+        try:
+            data = r.json() if r.text else {}
+        except ValueError:
+            data = {}
+        if r.ok and isinstance(data, dict) and data.get("success") is True:
+            return {"status": "success", "delivery": {"amount": default_qty}, "next_at": time.time() + float(default_cd)}
+
+        msg = str((data or {}).get("message") or (data or {}).get("error") or r.text[:160] or f"HTTP {r.status_code}")
+        low = msg.lower()
+        if any(w in low for w in ("daily limit", "limit reached", "try again in", "24 hours", "wait", "cooldown", "already")):
+            wait_s = _parse_wait_seconds(msg, default_sec=float(default_cd))
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(600.0, wait_s), "message": msg}, msg)
+        raise ApiError(r.status_code or 400, {"code": "smmpanel_error", "message": msg}, msg)
+
+    def send_follow(self, username: str, amount: int = 0) -> dict:
+        uname = clean_name(username)
+        return self._submit_smmpanel("follow", f"https://www.tiktok.com/@{uname}")
+
+    def send_fb_follow(self, raw_url: str, amount: int = 0) -> dict:
+        fb_url, _ = clean_fb_target(raw_url)
+        return self._submit_smmpanel("fb_follow", fb_url or raw_url)
+
+    def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
+        if kind not in ("like", "view"):
+            raise ApiError(400, {"code": "unsupported", "message": f"SmmPanel không hỗ trợ {kind}"})
+        vid = str(aweme_id or video_id(raw_url) or "").strip()
+        if raw_url and raw_url.lower().startswith("http") and "tiktok.com/" in raw_url.lower():
+            target_url = raw_url.split("?")[0]
+        elif username and vid:
+            target_url = f"https://www.tiktok.com/@{clean_name(username)}/video/{vid}"
+        else:
+            target_url = f"https://www.tiktok.com/@x/video/{vid}"
+        return self._submit_smmpanel(kind, target_url)
+
+
 # ---------- trạng thái & đọc đầu vào ----------
 SAVE_FIELDS = (
     "target_id",
@@ -5928,7 +6041,7 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     elif cli.provider == "leofame":
         t["verify_at"] = min(wake - 2.0, time.time() + 750.0) if (wake - time.time()) > 760.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 960.0) if (wake - time.time()) > 970.0 else 0.0
-    elif cli.provider == "fameviso":
+    elif cli.provider in ("fameviso", "smmpanel"):
         t["verify_at"] = min(wake - 2.0, time.time() + 120.0) if (wake - time.time()) > 130.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 360.0) if (wake - time.time()) > 370.0 else 0.0
     elif cli.provider == "zefame":
@@ -6324,11 +6437,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
     w = (web_opt or "ask").strip().lower()
     if w == "ask" and sys.stdin.isatty():
         print(
-            "Chọn chế độ web: [1] Cả 5 web (TikFollowers + TikFames + Leofame + FameViso + Zefame)  "
-            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame"
+            "Chọn chế độ web: [1] Cả 6 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel)  "
+            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel"
         )
         try:
-            ans = input("Chế độ [1/2/3/4/5/6] (1): ").strip().lower()
+            ans = input("Chế độ [1/2/3/4/5/6/7] (1): ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "1"
         if ans in ("2", "tikfollowers"):
@@ -6341,6 +6454,8 @@ def resolve_web_providers(web_opt: str) -> list[str]:
             w = "fameviso"
         elif ans in ("6", "zefame"):
             w = "zefame"
+        elif ans in ("7", "smmpanel"):
+            w = "smmpanel"
         else:
             w = "all"
     if w in ("2", "tikfollowers"):
@@ -6353,7 +6468,9 @@ def resolve_web_providers(web_opt: str) -> list[str]:
         return ["fameviso"]
     if w in ("6", "zefame"):
         return ["zefame"]
-    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame"]
+    if w in ("7", "smmpanel"):
+        return ["smmpanel"]
+    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel"]
 
 
 def resolve_video_mode(mode_opt: str, entries: list[str], video_mode_opt: str = "ask") -> str:
@@ -6405,9 +6522,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--web",
-        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "1", "2", "3", "4", "5", "6"),
+        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "1", "2", "3", "4", "5", "6", "7"),
         default="ask",
-        help="all/both (cả 5 web) / tikfollowers / tikfames / leofame / fameviso / zefame",
+        help="all/both (cả 6 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel",
     )
     ap.add_argument("-u", "--user", help="username hoặc link TikTok (nhiều mục tiêu cách nhau dấu phẩy)")
     ap.add_argument("-f", "--file", default="", help=f"file danh sách mục tiêu (mặc định tự đọc {LIST_FILE} nếu có)")
@@ -6601,6 +6718,14 @@ def main() -> int:
                 proxy_rotate=opts.proxy_rotate,
             )
             continue
+        if prov == "smmpanel":
+            CLIENTS["smmpanel"] = SmmPanelTik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
         cli = Tik(
             base=opts.base if (opts.base != BASE and len(opts.providers) == 1) else meta["base"],
             token=opts.token,
@@ -6643,7 +6768,7 @@ def main() -> int:
 
     for prov in opts.providers:
         meta = PROVIDERS[prov]
-        if prov in ("leofame", "fameviso", "zefame"):
+        if prov in ("leofame", "fameviso", "zefame", "smmpanel"):
             active_providers.append(prov)
             continue
         cli = tok_clients[prov]
