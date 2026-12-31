@@ -481,12 +481,16 @@ def uptime_str(since: float) -> str:
 def split_entry_goal(raw: str) -> tuple[str, int, str]:
     """Tách mục tiêu số lượng ở cuối dòng: =+500 (tăng thêm 500) hoặc =2000 (chạm mốc 2000)."""
     s = (raw or "").strip()
-    m = re.search(r"\s*=\s*(\+?)(\d+)\s*$", s)
+    m = re.search(r"(\s*)=\s*(\+?)(\d+)\s*$", s)
     if not m:
         return s, 0, ""
-    val = int(m.group(2))
-    mode = "delta" if m.group(1) == "+" else "abs"
-    return s[: m.start()].strip(), val, mode
+    head = s[: m.start()]
+    # Tránh cắt nhầm query string URL như ?id=100065187510122 hoặc &t=12345
+    if not m.group(1) and "?" in head:
+        return s, 0, ""
+    val = int(m.group(3))
+    mode = "delta" if m.group(2) == "+" else "abs"
+    return head.strip(), val, mode
 
 
 def split_entry_prefix(raw: str) -> tuple[str | None, str]:
