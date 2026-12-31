@@ -1,11 +1,12 @@
-# Danh sach muc tieu (tu dong phan luong cho cum 6 may: 3 Follow + 2 Tim + 1 View)
+# Danh sach muc tieu (tu dong phan luong cho cum 7 may: 3 Follow + 3 Tim + 1 View)
 # - Link profile / username -> 3 may Follow chay song song
-# - Link video / photo -> 2 may Tim + 1 may View chay song song
+# - Link video / photo -> 3 may Tim + 1 may View (prefix like: chi chay 3 may Tim)
 https://www.tiktok.com/@_.jinwon?is_from_webapp=1&sender_device=pc
 https://www.tiktok.com/@mthang28_?is_from_webapp=1&sender_device=pc
 https://www.tiktok.com/@huuwxdat?is_from_webapp=1&sender_device=pc
 https://www.tiktok.com/@liam.02th05?is_from_webapp=1&sender_device=pc
 https://www.tiktok.com/@_.inwoo?is_from_webapp=1&sender_device=pc
+https://www.tiktok.com/@kophaiborndau?is_from_webapp=1&sender_device=pc
 https://www.facebook.com/lichtios01/
 https://www.facebook.com/profile.php?id=100065187510122
 https://www.tiktok.com/@_.jinwon/photo/7724350890370452788
@@ -13,3 +14,24 @@ https://www.tiktok.com/@_.jinwon/video/7723630015228923188
 https://www.tiktok.com/@_.jinwon/video/7723518943528258817
 https://www.tiktok.com/@_.jinwon/photo/7722949013107903764
 https://www.tiktok.com/@_.jinwon/video/7722396684277370132
+like:https://www.tiktok.com/@_.jinwon/photo/7725005202004184341
+like:https://www.tiktok.com/@_.jinwon/photo/7719496439344188692
+like:https://www.tiktok.com/@_.jinwon/video/7714957795413576980
+like:https://www.tiktok.com/@_.jinwon/photo/7714605151956421909
+like:https://www.tiktok.com/@_.jinwon/video/7713417077046070549
+like:https://www.tiktok.com/@_.jinwon/photo/7712546725579246869
+like:https://www.tiktok.com/@_.jinwon/video/7710654445071240500
+like:https://www.tiktok.com/@_.jinwon/video/7707657932820811029
+like:https://www.tiktok.com/@_.jinwon/video/7707590009519361301
+like:https://www.tiktok.com/@_.jinwon/video/7705725967653735700
+like:https://www.tiktok.com/@_.jinwon/photo/7700950492100168981
+like:https://www.tiktok.com/@_.inwoo/photo/7725466804125994261
+like:https://www.tiktok.com/@_.inwoo/photo/7718835816910327060
+like:https://www.tiktok.com/@_.inwoo/photo/7692435178555215156
+like:https://www.tiktok.com/@_.inwoo/video/7644298728685178132
+like:https://www.tiktok.com/@_.inwoo/video/7636574722532199701
+like:https://www.tiktok.com/@mthang28_/photo/7725331716386196788
+like:https://www.tiktok.com/@mthang28_/photo/7725000161449086209
+like:https://www.tiktok.com/@mthang28_/video/7718534119730334996
+like:https://www.tiktok.com/@mthang28_/photo/7718531841677937940
+like:https://www.tiktok.com/@mthang28_/video/7718459507755535637

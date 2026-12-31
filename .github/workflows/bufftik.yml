@@ -1,4 +1,4 @@
-name: BuffTik 24x7 Runner (6-Node × 7-Web Cluster)
+name: BuffTik 24x7 Runner (7-Node × 7-Web Cluster)
 
 on:
   workflow_dispatch:
@@ -33,7 +33,10 @@ jobs:
             delay: 0
           - worker: like-2
             mode: like
-            delay: 420
+            delay: 240
+          - worker: like-3
+            mode: like
+            delay: 480
           - worker: view-1
             mode: view
             delay: 60
