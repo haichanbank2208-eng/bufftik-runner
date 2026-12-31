@@ -556,8 +556,14 @@ def _fb_public_followers(fb_url: str) -> tuple[int | None, bool, str]:
         r = requests.get(
             fb_url,
             headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
+                "Sec-Fetch-Dest": "document",
+                "Sec-Fetch-Mode": "navigate",
+                "Sec-Fetch-Site": "none",
+                "Sec-Fetch-User": "?1",
+                "Upgrade-Insecure-Requests": "1",
             },
             timeout=10,
             allow_redirects=True,
@@ -570,6 +576,12 @@ def _fb_public_followers(fb_url: str) -> tuple[int | None, bool, str]:
         if m_exact:
             val = int(next(g for g in m_exact.groups() if g is not None))
             return val, True, final_url
+        m_og = re.search(r'property="og:description"\s+content="[^"]*?([\d,]+)\s+followers\b', txt, re.I)
+        if m_og:
+            try:
+                return int(m_og.group(1).replace(",", "")), True, final_url
+            except ValueError:
+                pass
         m_meta = re.search(r'([\d.,]+)\s*([KMB])?\s+followers\b', txt, re.I)
         if m_meta:
             num_s = m_meta.group(1).replace(",", "")
@@ -5751,7 +5763,7 @@ def resolve(cli: Tik, t: dict) -> None:
     if t["kind"] == "fb_follow":
         fb_url, fb_id = clean_fb_target(t["raw"])
         fl, is_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
-        if resolved_url and "/share/" not in resolved_url.lower():
+        if "/share/" in (t["raw"] or "").lower() and resolved_url and "/share/" not in resolved_url.lower():
             u2, id2 = clean_fb_target(resolved_url)
             if u2 and id2:
                 t["raw"] = u2
@@ -5907,7 +5919,7 @@ def send_one(cli: Tik, t: dict, opts) -> None:
         if kind == "fb_follow":
             fb_url, _ = clean_fb_target(t["raw"])
             pre, pre_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
-            if resolved_url and "/share/" not in resolved_url.lower():
+            if "/share/" in (t["raw"] or "").lower() and resolved_url and "/share/" not in resolved_url.lower():
                 u2, id2 = clean_fb_target(resolved_url)
                 if u2 and id2:
                     t["raw"] = u2
