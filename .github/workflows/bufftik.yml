@@ -3,8 +3,8 @@ name: BuffTik 24x7 Runner (6-Node × 7-Web Cluster)
 on:
   workflow_dispatch:
   schedule:
-    # Tu dong chay moi 6 gio (00:00, 06:00, 12:00, 18:00 UTC) de noi phien 24/7
-    - cron: "0 */6 * * *"
+    # Tu dong chay moi 5 gio tai phut le :23 (tranh gio cao diem :00 cua GitHub Actions) de noi phien 24/7 khong dut quang
+    - cron: "23 0,5,10,15,20 * * *"
 
 concurrency:
   group: bufftik-cluster

@@ -4489,6 +4489,9 @@ class FameVisoTik(Tik):
             raise ApiError(429, {"code": "cooldown", "retry_at": wake, "message": f"FameViso chờ {human(rem)}"}, str(d2))
 
         err_msg2 = str((d2 or {}).get("message") or r2.text[:160] or "FameViso final lỗi")
+        if any(w in err_msg2.lower() for w in ("cooldown", "wait", "limit", "still active")):
+            rem = float((d2 or {}).get("remainingTime") or 3600)
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(1800.0, rem), "message": err_msg2}, str(d2))
         raise ApiError(400, {"code": "fameviso_final_error", "message": err_msg2}, err_msg2)
 
     def send_follow(self, username: str, amount: int = 0) -> dict:
@@ -4860,6 +4863,8 @@ class JungleSmmTik(Tik):
 
         msg = str((data or {}).get("message") or r.text[:160] or f"HTTP {r.status_code}")
         low = msg.lower()
+        if any(w in low for w in ("vpn", "proxy")):
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + 43200.0, "message": msg}, msg)
         if any(w in low for w in ("already placed", "already", "limit", "wait", "cooldown", "48", "24", "hour")):
             wait_s = _parse_wait_seconds(msg, default_sec=float(default_cd))
             raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(3600.0, wait_s), "message": msg}, msg)
