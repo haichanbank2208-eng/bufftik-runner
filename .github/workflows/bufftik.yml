@@ -1,4 +1,4 @@
-name: BuffTik 24x7 Runner (7-Node × 8-Web Cluster)
+name: BuffTik 24x7 Runner (7-Node × 10-Web Cluster)
 
 on:
   workflow_dispatch:
@@ -131,7 +131,7 @@ jobs:
           echo "Lech pha khoi dong ${{ matrix.delay }}s cho ${{ matrix.worker }}..."
           sleep ${{ matrix.delay }}
 
-      - name: Run ${{ matrix.worker }} (${{ matrix.mode }} - 8 Web MAX SPEED)
+      - name: Run ${{ matrix.worker }} (${{ matrix.mode }} - 10 Web MAX SPEED)
         env:
           PYTHONUNBUFFERED: "1"
           PYTHONIOENCODING: "utf-8"

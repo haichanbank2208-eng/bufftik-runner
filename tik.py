@@ -180,6 +180,28 @@ PROVIDERS = {
         "style": "bright_white",
         "kinds": ("tg_member",),
     },
+    "tgmember": {
+        "name": "TelegramMember",
+        "short": "TM",
+        "base": "https://telegrammember.co",
+        "landings": {
+            "tg_member": "/free-telegram-members",
+        },
+        "style": "cyan",
+        "kinds": ("tg_member",),
+    },
+    "flowfame": {
+        "name": "FlowFame",
+        "short": "FF",
+        "base": "https://flowfame.com",
+        "landings": {
+            "like": "/free-tiktok-likes",
+            "fb_follow": "/free-facebook-followers",
+            "tg_member": "/free-telegram-members",
+        },
+        "style": "magenta",
+        "kinds": ("like", "fb_follow", "tg_member"),
+    },
 }
 STATE_FILE = "tik_state.json"
 LIST_FILE = "tt.txt"
@@ -1550,7 +1572,7 @@ class _LocalEzTurnstile:
             await self._ensure_browser(uc)
             lane = await self._acquire_lane()
             page = lane.page
-            await self._goto_origin(lane, origin, timeout)
+            await self._goto_origin(lane, origin, timeout, target_url=siteurl)
             js = """
             (async () => {
                 try {
@@ -1664,7 +1686,7 @@ class _LocalEzTurnstile:
         try:
             await self._ensure_browser(uc)
             lane = await self._acquire_lane()
-            await self._goto_origin(lane, origin, timeout)
+            await self._goto_origin(lane, origin, timeout, target_url=siteurl)
             clean_headers: dict[str, str] = {}
             for k, v in (headers or {}).items():
                 lk = str(k).lower()
@@ -2091,37 +2113,56 @@ class _LocalEzTurnstile:
         except asyncio.TimeoutError as e:
             raise _LaneBroken(f"CDP evaluate quá {timeout:.0f}s (trang Chrome treo)") from e
 
-    async def _goto_origin(self, lane: _SolverLane, origin: str, timeout: float) -> None:
+    async def _goto_origin(self, lane: _SolverLane, origin: str, timeout: float, target_url: str = "") -> None:
+        nav_url = target_url if (target_url and target_url.startswith(origin)) else (origin + self.SOLVE_PATH)
         if lane.origin == origin:
             try:
                 href_now = str(await self._ev(lane.page, "location.href", timeout=8.0) or "")
+                title_now = str(await self._ev(lane.page, "document.title", timeout=6.0) or "").lower()
             except _LaneBroken:
                 lane.origin = ""
                 raise
-            if href_now.startswith(origin):
+            if href_now.startswith(origin) and not any(
+                w in title_now for w in ("just a moment", "attention required", "checking your browser")
+            ):
                 return
             lane.origin = ""
         try:
             await asyncio.wait_for(
-                lane.page.get(origin + self.SOLVE_PATH), timeout=min(18.0, max(10.0, float(timeout)))
+                lane.page.get(nav_url), timeout=min(22.0, max(12.0, float(timeout)))
             )
         except asyncio.TimeoutError:
             pass
-        deadline = time.time() + 6.0
+        deadline = time.time() + min(26.0, max(16.0, float(timeout)))
+        started_nav = time.time()
+        last_cf_click = 0.0
         href = ""
         while True:
+            if STOP.is_set():
+                raise _Stopped("Đã dừng")
             try:
                 href = str(await self._ev(lane.page, "location.href", timeout=8.0) or "")
+                title = str(await self._ev(lane.page, "document.title", timeout=6.0) or "").lower()
             except Exception:
-                href = ""
-            if href.startswith(origin) or time.time() >= deadline:
+                href, title = "", ""
+            in_cf = any(w in title for w in ("just a moment", "attention required", "checking your browser"))
+            if href.startswith(origin) and not in_cf and (title or (time.time() - started_nav) > 2.0):
                 break
-            await asyncio.sleep(0.15)
+            now = time.time()
+            if in_cf and (now - started_nav) > 5.0 and (now - last_cf_click) > 3.5:
+                try:
+                    await asyncio.wait_for(lane.page.mouse_click(260.0, 290.0), timeout=3.0)
+                except Exception:
+                    pass
+                last_cf_click = now
+            if now >= deadline:
+                break
+            await asyncio.sleep(0.45)
         if not href.startswith(origin):
             lane.origin = ""
             raise _LaneBroken(f"Chrome chưa mở được {origin} (đang ở {href[:80]})")
         lane.origin = origin
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.25)
 
     async def _solve_on_lane(self, lane: _SolverLane, sitekey: str, siteurl: str, action: str, timeout: float) -> str:
         u = urlparse(siteurl)
@@ -2348,8 +2389,198 @@ _CAMO_IDLE_TIMEOUT = float(os.environ.get("FL_CAMOUFOX_IDLE", "") or 75)
 _CAMO_MAX_ATTEMPTS = 2
 
 
+def _camo_is_cf_title(title: str) -> bool:
+    low = (title or "").strip().lower()
+    return any(w in low for w in ("just a moment", "attention required", "checking your browser", "please wait"))
+
+
+def _camo_wait_cf_clear(page, page_url: str, timeout: float = 28.0, force_reload: bool = False) -> None:
+    """Đảm bảo page ở đúng origin và đã vượt qua Cloudflare Managed Challenge (Just a moment...)."""
+    u = urlparse(page_url)
+    origin = f"{u.scheme}://{u.netloc}"
+    try:
+        cur = str(page.url or "")
+    except Exception:
+        cur = ""
+    need_nav = force_reload or (not cur) or (not cur.startswith(origin))
+    if not need_nav:
+        try:
+            if _camo_is_cf_title(str(page.title() or "")):
+                need_nav = False
+        except Exception:
+            need_nav = True
+    if need_nav:
+        try:
+            page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
+        except Exception as exc:
+            _camo_log("goto lỗi: %s — vẫn thử tiếp" % exc)
+        page.wait_for_timeout(600)
+
+    deadline = time.time() + max(12.0, float(timeout or 28.0))
+    start = time.time()
+    last_click = 0.0
+    click_idx = 0
+    cf_seen = False
+    while time.time() < deadline:
+        try:
+            title = str(page.title() or "")
+        except Exception:
+            title = ""
+        if not _camo_is_cf_title(title):
+            if cf_seen:
+                _camo_log("Cloudflare challenge đã qua (%.1fs, title=%s)" % (time.time() - start, title[:40]))
+                page.wait_for_timeout(350)
+            return
+        cf_seen = True
+        now = time.time()
+        if (now - start) > 5.0 and (now - last_click) > 3.2:
+            # Phòng trường hợp Cloudflare Managed Challenge hiển thị checkbox tương tác
+            pts = []
+            try:
+                pts = page.evaluate("""() => {
+                    const out = [];
+                    for (const el of document.querySelectorAll('iframe, input[type="checkbox"], div[id*="turnstile"], div[class*="turnstile"]')) {
+                        const r = el.getBoundingClientRect();
+                        if (r.width >= 20 && r.height >= 20 && r.x >= 0 && r.y >= 0) {
+                            out.push({x: r.x + Math.min(30, r.width * 0.18), y: r.y + r.height * 0.5});
+                        }
+                    }
+                    return out;
+                }""") or []
+            except Exception:
+                pts = []
+            if pts:
+                pt = pts[click_idx % len(pts)]
+                xx, yy = float(pt.get("x", 260)), float(pt.get("y", 290))
+            else:
+                fallback_pts = [(260.0, 290.0), (220.0, 285.0), (300.0, 310.0), (180.0, 260.0)]
+                xx, yy = fallback_pts[click_idx % len(fallback_pts)]
+            click_idx += 1
+            try:
+                page.mouse.move(xx, yy)
+                page.mouse.click(xx, yy)
+                _camo_log("cf-challenge click #%d (%.0f,%.0f)" % (click_idx, xx, yy))
+            except Exception:
+                pass
+            last_click = now
+        page.wait_for_timeout(450)
+
+
+def _camo_fetch_token_on_page(page, page_url: str, timeout: float) -> dict:
+    u = urlparse(page_url)
+    origin = f"{u.scheme}://{u.netloc}"
+    js = """async () => {
+        try {
+            const r = await fetch('/api/token?scope=tools', {
+                method: 'GET',
+                credentials: 'include',
+                cache: 'no-store',
+                headers: {
+                    'accept': 'application/json, text/plain, */*',
+                    'cache-control': 'no-cache'
+                }
+            });
+            const body = await r.text();
+            return {
+                status: r.status,
+                x_human_check: r.headers.get('x-human-check') || '',
+                retry_after: r.headers.get('retry-after') || '',
+                content_type: r.headers.get('content-type') || '',
+                server: r.headers.get('server') || '',
+                body: body
+            };
+        } catch (e) {
+            return {status: 0, error: String(e)};
+        }
+    }"""
+    data = {}
+    for attempt in range(2):
+        _camo_wait_cf_clear(page, page_url, timeout=max(24.0, float(timeout or 28.0)), force_reload=(attempt > 0))
+        data = page.evaluate(js) or {}
+        st = int(data.get("status") or 0)
+        body_low = str(data.get("body") or "").lower()
+        if st == 403 and ("just a moment" in body_low or "cf-chl" in body_low or "<html" in body_low) and attempt == 0:
+            _camo_log("fetch_token gặp 403 CF — tải lại trang để lấy cf_clearance mới")
+            continue
+        break
+    cookies: dict[str, str] = {}
+    if int(data.get("status") or 0) == 200:
+        try:
+            for c in page.context.cookies([origin]) or []:
+                nm = str(c.get("name") or "")
+                if nm:
+                    cookies[nm] = str(c.get("value") or "")
+        except Exception:
+            cookies = {}
+    data["cookies"] = cookies
+    return data
+
+
+def _camo_fetch_api_on_page(page, page_url: str, path: str, payload, method: str, headers: dict, referrer: str, timeout: float) -> dict:
+    u = urlparse(page_url)
+    origin = f"{u.scheme}://{u.netloc}"
+    ref = ""
+    if referrer:
+        ru = urlparse(referrer)
+        if f"{ru.scheme}://{ru.netloc}" == origin:
+            ref = referrer
+    clean_headers: dict[str, str] = {}
+    for k, v in (headers or {}).items():
+        lk = str(k).lower()
+        if lk in ("accept", "content-type", "referer", "referrer", "origin", "cookie", "host", "content-length", "connection") or lk.startswith("sec-"):
+            continue
+        clean_headers[str(k)] = str(v)
+    clean_headers["accept"] = "application/json, text/plain, */*"
+    if payload is not None:
+        clean_headers["content-type"] = "application/json"
+    arg = {
+        "path": str(path),
+        "method": str(method or "POST").upper(),
+        "headers": clean_headers,
+        "body": json.dumps(payload) if payload is not None else None,
+        "referrer": ref,
+    }
+    js = """async (a) => {
+        try {
+            const opts = {
+                method: a.method,
+                credentials: 'include',
+                cache: 'no-store',
+                headers: a.headers
+            };
+            if (a.body !== null && a.body !== undefined) opts.body = a.body;
+            if (a.referrer) opts.referrer = a.referrer;
+            const r = await fetch(a.path, opts);
+            const body = await r.text();
+            return {
+                status: r.status,
+                x_human_check: r.headers.get('x-human-check') || '',
+                x_human_again: r.headers.has('x-human-again') ? (r.headers.get('x-human-again') || '1') : '',
+                retry_after: r.headers.get('retry-after') || '',
+                content_type: r.headers.get('content-type') || '',
+                server: r.headers.get('server') || '',
+                cf_mitigated: r.headers.get('cf-mitigated') || '',
+                body: body
+            };
+        } catch (e) {
+            return {status: 0, error: String(e)};
+        }
+    }"""
+    data = {}
+    for attempt in range(2):
+        _camo_wait_cf_clear(page, page_url, timeout=max(24.0, float(timeout or 28.0)), force_reload=(attempt > 0))
+        data = page.evaluate(js, arg) or {}
+        st = int(data.get("status") or 0)
+        body_low = str(data.get("body") or "").lower()
+        if st == 403 and ("just a moment" in body_low or "cf-chl" in body_low or "<html" in body_low) and attempt == 0:
+            _camo_log("fetch_api gặp 403 CF — tải lại trang để làm mới cf_clearance")
+            continue
+        break
+    return data
+
+
 def _camo_worker_loop(q):
-    """1 thread sở hữu 1 Camoufox + 1 page, tái sử dụng qua nhiều token."""
+    """1 thread sở hữu 1 Camoufox + mỗi origin 1 page ấm (giữ cf_clearance liên tục)."""
     launch_error = None
     try:
         from camoufox.sync_api import Camoufox
@@ -2360,31 +2591,34 @@ def _camo_worker_loop(q):
         )
         Camoufox = None
 
-    cm = browser = page = None
-    current_url = ""
+    cm = browser = None
+    pages: dict[str, object] = {}
 
     def close_browser():
-        nonlocal cm, browser, page, current_url
+        nonlocal cm, browser, pages
         try:
             if cm is not None:
                 cm.__exit__(None, None, None)
         except Exception:
             pass
-        cm = browser = page = None
-        current_url = ""
+        cm = browser = None
+        pages = {}
 
-    def launch():
-        nonlocal cm, browser, page, current_url
-        headless = os.environ.get("FL_CAMOUFOX_HEADLESS", "").strip().lower() in ("1", "true", "yes", "on")
-        cm = Camoufox(headless=headless, os=["linux"], humanize=True)
-        browser = cm.__enter__()
-        page = browser.new_page()
-
+    def _attach_route(pg):
         def _light_route(route):
             try:
                 req = route.request
+                rtype = (req.resource_type or "").lower()
+                url_l = (req.url or "").lower()
                 host = (urlparse(req.url).hostname or "").lower()
-                if req.resource_type == "document" or host == "challenges.cloudflare.com" or host.endswith(".challenges.cloudflare.com"):
+                # Giữ nguyên document, script, xhr, fetch, subdocument và mọi request Cloudflare/Turnstile
+                # để Cloudflare Managed Challenge giải được cf_clearance; chỉ chặn ảnh/font/media/css nặng.
+                if (
+                    "/cdn-cgi/" in url_l
+                    or host == "challenges.cloudflare.com"
+                    or host.endswith(".cloudflare.com")
+                    or rtype in ("document", "script", "xhr", "fetch", "subdocument", "other")
+                ):
                     route.continue_()
                 else:
                     route.abort()
@@ -2393,19 +2627,51 @@ def _camo_worker_loop(q):
                     route.continue_()
                 except Exception:
                     pass
-
         try:
-            page.route("**/*", _light_route)
+            pg.route("**/*", _light_route)
         except Exception:
             pass
-        current_url = ""
+
+    def launch():
+        nonlocal cm, browser, pages
+        headless = os.environ.get("FL_CAMOUFOX_HEADLESS", "").strip().lower() in ("1", "true", "yes", "on")
+        os_opt = ["linux"] if sys.platform.startswith("linux") else None
+        kwargs = {"headless": headless, "humanize": True}
+        if os_opt:
+            kwargs["os"] = os_opt
+        cm = Camoufox(**kwargs)
+        browser = cm.__enter__()
+        pages = {}
         _camo_log("mở Camoufox (worker thread)")
+
+    def get_origin_page(page_url: str):
+        u = urlparse(page_url)
+        origin = f"{u.scheme}://{u.netloc}"
+        pg = pages.get(origin)
+        if pg is not None:
+            try:
+                if not pg.is_closed():
+                    return pg
+            except Exception:
+                pass
+        # Giới hạn tối đa 6 tab mở cùng lúc để nhẹ RAM trên GitHub Actions
+        if len(pages) >= 6:
+            old_k = next(iter(pages.keys()))
+            old_p = pages.pop(old_k, None)
+            try:
+                if old_p is not None:
+                    old_p.close()
+            except Exception:
+                pass
+        pg = browser.new_page()
+        _attach_route(pg)
+        pages[origin] = pg
+        return pg
 
     while True:
         try:
             job = q.get(timeout=max(10.0, _CAMO_IDLE_TIMEOUT))
         except Exception:
-            # idle -> đóng browser để trả RAM
             if browser is not None:
                 _camo_log("idle %.0fs — đóng browser" % _CAMO_IDLE_TIMEOUT)
                 close_browser()
@@ -2413,20 +2679,38 @@ def _camo_worker_loop(q):
         if job is None:
             close_browser()
             return
-        sitekey, action, page_url, timeout, fut = job
+        op = job[0]
+        fut = job[-1]
         try:
             if launch_error is not None:
                 raise launch_error
-            if browser is None or page is None:
+            if browser is None:
                 launch()
-            token = _camo_solve_on_page(browser, page, current_url, sitekey, action, page_url, timeout)
-            # cập nhật current_url nếu đã navigate
-            try:
-                current_url = page.url or page_url
-            except Exception:
-                current_url = page_url
+            if op == "solve":
+                _, sitekey, action, page_url, timeout, _ = job
+                pg = get_origin_page(page_url)
+                try:
+                    pg.bring_to_front()
+                except Exception:
+                    pass
+                _camo_wait_cf_clear(pg, page_url, timeout=min(28.0, float(timeout or 60.0)))
+                res = _camo_solve_on_page(browser, pg, str(pg.url or ""), sitekey, action, page_url, timeout)
+            elif op == "fetch_token":
+                _, page_url, timeout, _ = job
+                pg = get_origin_page(page_url)
+                try:
+                    pg.bring_to_front()
+                except Exception:
+                    pass
+                res = _camo_fetch_token_on_page(pg, page_url, timeout)
+            elif op == "fetch_api":
+                _, page_url, path, payload, method, headers, referrer, timeout, _ = job
+                pg = get_origin_page(page_url)
+                res = _camo_fetch_api_on_page(pg, page_url, path, payload, method, headers, referrer, timeout)
+            else:
+                raise RuntimeError(f"Unknown camo op: {op}")
             if not fut.done():
-                fut.set_result((token, None))
+                fut.set_result((res, None))
         except Exception as exc:
             close_browser()
             if not fut.done():
@@ -2435,8 +2719,10 @@ def _camo_worker_loop(q):
 
 def _camo_solve_on_page(browser, page, current_url, sitekey, action, page_url, timeout):
     deadline = time.time() + max(25.0, float(timeout or 120.0))
-    # Chỉ navigate khi sang trang/origin khác — giữ page ấm cho token sau
-    if not current_url or current_url.split("#")[0] != page_url.split("#")[0]:
+    # Chỉ navigate khi khác origin — tránh reload lặp do khác dấu '/' cuối làm chậm & mất trạng thái ấm
+    u_cur = urlparse(current_url or "")
+    u_tgt = urlparse(page_url or "")
+    if not current_url or (u_cur.scheme, u_cur.netloc) != (u_tgt.scheme, u_tgt.netloc):
         try:
             page.goto(page_url, wait_until="domcontentloaded", timeout=60000)
         except Exception as exc:
@@ -2564,7 +2850,7 @@ def _camoufox_solve_token(sitekey: str, action: str = "api", host: str = "",
     with _CAMO_LOCK:
         for attempt in range(_CAMO_MAX_ATTEMPTS):
             fut = Future()
-            q.put((sitekey, "" if action is None else str(action), page, total, fut))
+            q.put(("solve", sitekey, "" if action is None else str(action), page, total, fut))
             try:
                 tok, err = fut.result(timeout=total + 180)
             except Exception as exc:
@@ -2576,6 +2862,40 @@ def _camoufox_solve_token(sitekey: str, action: str = "api", host: str = "",
             if attempt + 1 < _CAMO_MAX_ATTEMPTS:
                 time.sleep(1.0)
     raise RuntimeError(str(last_err))
+
+
+def _camoufox_fetch_token(page_url: str, timeout: float = 35.0) -> dict:
+    """Lấy /api/token?scope=tools qua Camoufox thật (vượt Cloudflare Managed Challenge + giữ cf_clearance)."""
+    q = _camo_ensure_worker()
+    total = max(25.0, float(timeout or 35.0))
+    with _CAMO_LOCK:
+        fut = Future()
+        q.put(("fetch_token", str(page_url), total, fut))
+        res, err = fut.result(timeout=total + 90.0)
+    if err is not None:
+        raise RuntimeError(str(err))
+    return res if isinstance(res, dict) else {}
+
+
+def _camoufox_fetch_api(
+    page_url: str,
+    path: str,
+    payload: dict | None = None,
+    method: str = "POST",
+    headers: dict | None = None,
+    referrer: str = "",
+    timeout: float = 25.0,
+) -> dict:
+    """Gửi POST/GET API same-origin qua Camoufox thật (giữ cùng TLS + cf_clearance cookie)."""
+    q = _camo_ensure_worker()
+    total = max(20.0, float(timeout or 25.0))
+    with _CAMO_LOCK:
+        fut = Future()
+        q.put(("fetch_api", str(page_url), str(path), payload, str(method or "POST"), dict(headers or {}), str(referrer or ""), total, fut))
+        res, err = fut.result(timeout=total + 90.0)
+    if err is not None:
+        raise RuntimeError(str(err))
+    return res if isinstance(res, dict) else {}
 
 
 def _fl_dir() -> str:
@@ -2685,15 +3005,17 @@ class TurnstileSolver:
         return self._local.solve(sitekey, siteurl, action, self.timeout)
 
     def fetch_token(self, siteurl: str, timeout: float | None = None) -> dict | None:
-        if not self.enabled or self.backend in ("capmonster", "camoufox"):
+        if not self.enabled or self.backend == "capmonster":
             return None
+        if self.backend == "camoufox":
+            return _camoufox_fetch_token(siteurl, float(timeout or max(35.0, min(self.timeout, 45.0))))
         if self.backend == "ez-service" and self.requested_mode != "auto":
             return None
         if self._local is None:
             self._local = _LocalEzTurnstile(
                 timeout=self.timeout, headless=self.headless, hidden=self.hidden, workers=self.workers
             )
-        return self._local.fetch_api_token(siteurl, float(timeout or min(self.timeout, 20.0)))
+        return self._local.fetch_api_token(siteurl, float(timeout or max(32.0, min(self.timeout, 40.0))))
 
     def fetch_api(
         self,
@@ -2705,8 +3027,18 @@ class TurnstileSolver:
         referrer: str = "",
         timeout: float | None = None,
     ) -> dict | None:
-        if not self.enabled or self.backend in ("capmonster", "camoufox"):
+        if not self.enabled or self.backend == "capmonster":
             return None
+        if self.backend == "camoufox":
+            return _camoufox_fetch_api(
+                siteurl,
+                path,
+                payload=payload,
+                method=method,
+                headers=headers,
+                referrer=referrer,
+                timeout=float(timeout or max(25.0, min(self.timeout, 35.0))),
+            )
         if self.backend == "ez-service" and self.requested_mode != "auto":
             return None
         if self._local is None:
@@ -2720,7 +3052,7 @@ class TurnstileSolver:
             method=method,
             headers=headers,
             referrer=referrer,
-            timeout=float(timeout or min(self.timeout, 20.0)),
+            timeout=float(timeout or max(25.0, min(self.timeout, 35.0))),
         )
 
     def _solve_camoufox(self, sitekey: str, siteurl: str, action: str = TURNSTILE_ACTION) -> str:
@@ -3016,7 +3348,7 @@ class Endpoint:
         if fn is None:
             return "", "", 0.0
         try:
-            info = fn(self.hc_page, timeout=min(self.timeout, 20.0))
+            info = fn(self.hc_page, timeout=max(35.0, float(self.timeout)))
         except Exception as e:
             return "", f"Chrome: {e}", 0.0
         if not isinstance(info, dict) or not info:
@@ -5151,6 +5483,279 @@ class Smm8Tik(Tik):
         raise ApiError(r_fin.status_code or 400, {"code": "smm8_final_error", "message": err2}, err2)
 
 
+class TelegramMemberTik(Tik):
+    """Client tăng Telegram Channel/Group Members (+50/ngày) qua telegrammember.co (Turnstile)."""
+
+    GATE_URL = "https://telegrammember.co/api/free-trial/gate"
+    CLAIM_URL = "https://api.telegrammember.co/v1/free-trials/members/claim"
+    DEFAULT_SITEKEY = "0x4AAAAAAEZbGIpoiIIT5-YR"
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 8,
+        timeout: int = 20,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://telegrammember.co",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="tgmember",
+            landings={"follow": "/free-telegram-members", "tg_member": "/free-telegram-members"},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "tgmember-api"
+
+    def _solve_turnstile(self, page_url: str, proxy: str | None = None) -> str:
+        solver = self.hc_solver
+        if solver is None or not solver.enabled:
+            raise RuntimeError("TelegramMember cần Turnstile solver (--turnstile ez/camoufox/capmonster)")
+        hc_sem = HC_SEM
+        if hc_sem is not None and not _sem_acquire_stop(hc_sem):
+            raise RuntimeError("Đã dừng")
+        try:
+            return solver.solve(self.DEFAULT_SITEKEY, page_url, "free-trial-claim", proxy=proxy)
+        except Exception as e:
+            raise RuntimeError(f"Không giải được Turnstile TelegramMember ({solver.describe()}): {e}") from e
+        finally:
+            if hc_sem is not None:
+                hc_sem.release()
+
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, _ = clean_tg_target(raw_url)
+        page_url = self.base + "/free-telegram-members"
+        ep = self._pick_endpoint()
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": self._desktop_ua,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": self.base,
+                "Referer": page_url,
+            }
+        )
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+
+        try:
+            r_gate = s.post(
+                self.GATE_URL,
+                json={"referrer": "https://www.google.com/", "search": ""},
+                timeout=(6.0, float(self.timeout)),
+            )
+            self._inc_req()
+            d_gate = r_gate.json() if r_gate.text else {}
+            if isinstance(d_gate, dict) and d_gate.get("claimedToday") is True:
+                raise ApiError(
+                    429,
+                    {"code": "cooldown", "retry_at": time.time() + 43200.0, "message": "TelegramMember: đã dùng lượt hôm nay"},
+                    "claimedToday",
+                )
+        except ApiError:
+            raise
+        except Exception:
+            pass
+
+        ts_tok = self._solve_turnstile(page_url, proxy=ep.proxy)
+        if STOP.is_set():
+            raise RuntimeError("Đã dừng")
+
+        payload = {
+            "link": tg_url or raw_url,
+            "fingerprint": uuid.uuid4().hex,
+            "openedAt": int((time.time() - 8.0) * 1000),
+            "turnstileToken": ts_tok,
+        }
+        try:
+            r_cl = s.post(self.CLAIM_URL, json=payload, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng TelegramMember: {e}") from e
+
+        try:
+            d_cl = r_cl.json() if r_cl.text else {}
+        except ValueError:
+            d_cl = {}
+        if r_cl.ok and isinstance(d_cl, dict) and d_cl.get("ok") is True:
+            qty = int(d_cl.get("quantity") or 50)
+            return {"status": "success", "delivery": {"amount": qty}, "next_at": time.time() + 86400.0}
+
+        err = str((d_cl or {}).get("message") or (d_cl or {}).get("error") or r_cl.text[:160] or f"HTTP {r_cl.status_code}")
+        low = err.lower()
+        if any(w in low for w in ("turnstile", "captcha", "verification", "token")):
+            raise RuntimeError(f"Không giải được Turnstile TelegramMember: {err}")
+        if r_cl.status_code == 429 or any(
+            w in low for w in ("already", "claimed", "daily", "limit", "wait", "cooldown", "today", "24", "tomorrow")
+        ):
+            wait_s = _parse_wait_seconds(err, default_sec=86400.0)
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(3600.0, wait_s), "message": err}, err)
+        raise ApiError(r_cl.status_code or 400, {"code": "tgmember_error", "message": err}, err)
+
+
+class FlowFameTik(Tik):
+    """Client tăng Telegram Members (+10), Facebook Follow (+20) & TikTok Like (+30) qua flowfame.com (Turnstile)."""
+
+    SESSION_URL = "https://flowfame.com/api/free-service/session"
+    CLAIM_URL = "https://flowfame.com/api/free-service/claim"
+    DEFAULT_SITEKEY = "0x4AAAAAAEcUP5dYkygd7HEf"
+    SLUGS = {
+        "tg_member": ("free-telegram-members", 10, 86400),
+        "fb_follow": ("free-facebook-followers", 20, 86400),
+        "like": ("free-tiktok-likes", 30, 86400),
+    }
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 8,
+        timeout: int = 20,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://flowfame.com",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="flowfame",
+            landings={"follow": "/free-telegram-members", **{k: "/" + v[0] for k, v in self.SLUGS.items()}},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "flowfame-api"
+
+    def _solve_turnstile(self, page_url: str, proxy: str | None = None) -> str:
+        solver = self.hc_solver
+        if solver is None or not solver.enabled:
+            raise RuntimeError("FlowFame cần Turnstile solver (--turnstile ez/camoufox/capmonster)")
+        hc_sem = HC_SEM
+        if hc_sem is not None and not _sem_acquire_stop(hc_sem):
+            raise RuntimeError("Đã dừng")
+        try:
+            return solver.solve(self.DEFAULT_SITEKEY, page_url, "", proxy=proxy)
+        except Exception as e:
+            raise RuntimeError(f"Không giải được Turnstile FlowFame ({solver.describe()}): {e}") from e
+        finally:
+            if hc_sem is not None:
+                hc_sem.release()
+
+    def _submit_flowfame(self, kind: str, target_link: str) -> dict:
+        if kind not in self.SLUGS:
+            raise ApiError(400, {"code": "unsupported", "message": f"FlowFame không hỗ trợ {kind}"})
+        slug, default_qty, default_cd = self.SLUGS[kind]
+        page_url = f"{self.base}/{slug}"
+        ep = self._pick_endpoint()
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": self._desktop_ua,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": self.base,
+                "Referer": page_url,
+            }
+        )
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+
+        try:
+            s.post(self.SESSION_URL, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng FlowFame session: {e}") from e
+
+        ts_tok = self._solve_turnstile(page_url, proxy=ep.proxy)
+        if STOP.is_set():
+            raise RuntimeError("Đã dừng")
+
+        try:
+            r_cl = s.post(
+                self.CLAIM_URL,
+                json={
+                    "configSlug": slug,
+                    "targetUrl": target_link,
+                    "turnstileToken": ts_tok,
+                    "source": {"channel": "direct"},
+                },
+                timeout=(6.0, float(self.timeout)),
+            )
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng FlowFame claim: {e}") from e
+
+        try:
+            d_cl = r_cl.json() if r_cl.text else {}
+        except ValueError:
+            d_cl = {}
+        if r_cl.ok and isinstance(d_cl, dict) and d_cl.get("success") is True:
+            qty = int(d_cl.get("quantity") or default_qty)
+            return {"status": "success", "delivery": {"amount": qty}, "next_at": time.time() + float(default_cd)}
+
+        code = str((d_cl or {}).get("code") or "").upper()
+        err = str((d_cl or {}).get("message") or (d_cl or {}).get("error") or r_cl.text[:160] or f"HTTP {r_cl.status_code}")
+        low = err.lower()
+        if any(w in low for w in ("turnstile", "captcha", "token")):
+            raise RuntimeError(f"Không giải được Turnstile FlowFame: {err}")
+        if r_cl.status_code == 429 or code in ("COOLDOWN", "LIMIT_REACHED", "DAILY_LIMIT") or any(
+            w in low for w in ("cooldown", "limit", "wait", "already", "daily")
+        ):
+            ends_at = (d_cl or {}).get("cooldownEndsAt")
+            wake = 0.0
+            if isinstance(ends_at, (int, float)) and ends_at > 1e12:
+                wake = float(ends_at) / 1000.0
+            elif isinstance(ends_at, (int, float)) and ends_at > time.time():
+                wake = float(ends_at)
+            if wake <= time.time():
+                rem_obj = (d_cl or {}).get("cooldownRemaining")
+                if isinstance(rem_obj, dict):
+                    hrs = float(rem_obj.get("hours") or 0)
+                    mins = float(rem_obj.get("minutes") or 0)
+                    wake = time.time() + max(3600.0, hrs * 3600.0 + mins * 60.0)
+                else:
+                    wake = time.time() + float(default_cd)
+            # Trên mỗi phiên runner mới sẽ đổi IP Azure khác nên kẹp tối đa 12h trong state
+            wake = min(wake, time.time() + 43200.0)
+            raise ApiError(429, {"code": "cooldown", "retry_at": wake, "message": err}, err)
+        raise ApiError(r_cl.status_code or 400, {"code": "flowfame_error", "message": err}, err)
+
+    def send_fb_follow(self, raw_url: str, amount: int = 0) -> dict:
+        fb_url, _ = clean_fb_target(raw_url)
+        return self._submit_flowfame("fb_follow", fb_url or raw_url)
+
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, _ = clean_tg_target(raw_url)
+        return self._submit_flowfame("tg_member", tg_url or raw_url)
+
+    def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
+        if kind != "like":
+            raise ApiError(400, {"code": "unsupported", "message": f"FlowFame không hỗ trợ {kind}"})
+        vid = str(aweme_id or video_id(raw_url) or "").strip()
+        if raw_url and raw_url.lower().startswith("http") and "tiktok.com/" in raw_url.lower():
+            target_url = raw_url.split("?")[0]
+        elif username and vid:
+            target_url = f"https://www.tiktok.com/@{clean_name(username)}/video/{vid}"
+        else:
+            target_url = f"https://www.tiktok.com/@x/video/{vid}"
+        return self._submit_flowfame("like", target_url)
+
+
 # ---------- trạng thái & đọc đầu vào ----------
 SAVE_FIELDS = (
     "target_id",
@@ -6888,11 +7493,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
     w = (web_opt or "ask").strip().lower()
     if w == "ask" and sys.stdin.isatty():
         print(
-            "Chọn chế độ web: [1] Cả 8 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel + JungleSMM + SMM8)  "
-            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel  [8] JungleSMM  [9] SMM8"
+            "Chọn chế độ web: [1] Cả 10 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel + JungleSMM + SMM8 + TelegramMember + FlowFame)  "
+            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel  [8] JungleSMM  [9] SMM8  [10] TelegramMember  [11] FlowFame"
         )
         try:
-            ans = input("Chế độ [1-9] (1): ").strip().lower()
+            ans = input("Chế độ [1-11] (1): ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "1"
         if ans in ("2", "tikfollowers"):
@@ -6911,6 +7516,10 @@ def resolve_web_providers(web_opt: str) -> list[str]:
             w = "junglesmm"
         elif ans in ("9", "smm8"):
             w = "smm8"
+        elif ans in ("10", "tgmember"):
+            w = "tgmember"
+        elif ans in ("11", "flowfame"):
+            w = "flowfame"
         else:
             w = "all"
     if w in ("2", "tikfollowers"):
@@ -6929,7 +7538,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
         return ["junglesmm"]
     if w in ("9", "smm8"):
         return ["smm8"]
-    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8"]
+    if w in ("10", "tgmember"):
+        return ["tgmember"]
+    if w in ("11", "flowfame"):
+        return ["flowfame"]
+    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8", "tgmember", "flowfame"]
 
 
 def resolve_video_mode(mode_opt: str, entries: list[str], video_mode_opt: str = "ask") -> str:
@@ -6981,9 +7594,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--web",
-        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
+        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8", "tgmember", "flowfame", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"),
         default="ask",
-        help="all/both (cả 8 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel / junglesmm / smm8",
+        help="all/both (cả 10 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel / junglesmm / smm8 / tgmember / flowfame",
     )
     ap.add_argument("-u", "--user", help="username hoặc link TikTok (nhiều mục tiêu cách nhau dấu phẩy)")
     ap.add_argument("-f", "--file", default="", help=f"file danh sách mục tiêu (mặc định tự đọc {LIST_FILE} nếu có)")
@@ -7201,6 +7814,22 @@ def main() -> int:
                 proxy_rotate=opts.proxy_rotate,
             )
             continue
+        if prov == "tgmember":
+            CLIENTS["tgmember"] = TelegramMemberTik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
+        if prov == "flowfame":
+            CLIENTS["flowfame"] = FlowFameTik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
         cli = Tik(
             base=opts.base if (opts.base != BASE and len(opts.providers) == 1) else meta["base"],
             token=opts.token,
@@ -7243,7 +7872,7 @@ def main() -> int:
 
     for prov in opts.providers:
         meta = PROVIDERS[prov]
-        if prov in ("leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8"):
+        if prov in ("leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8", "tgmember", "flowfame"):
             active_providers.append(prov)
             continue
         cli = tok_clients[prov]
