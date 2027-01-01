@@ -1,4 +1,4 @@
-name: BuffTik 24x7 Runner (7-Node × 7-Web Cluster)
+name: BuffTik 24x7 Runner (7-Node × 8-Web Cluster)
 
 on:
   workflow_dispatch:
@@ -92,20 +92,23 @@ jobs:
                   s = raw.strip()
                   if not s or s.startswith("#"):
                       continue
-                  m = re.match(r"^(follow|like|likes|view|views|both|all|fb|fb_follow|fbfollow|facebook)\s*[:|]\s*(.+)$", s, re.I)
+                  m = re.match(r"^(follow|like|likes|view|views|both|all|fb|fb_follow|fbfollow|facebook|tg|tg_member|tgmember|telegram)\s*[:|]\s*(.+)$", s, re.I)
                   prefix = m.group(1).lower() if m else ""
                   val = m.group(2).strip() if m else s
                   is_fb = prefix in ("fb", "fb_follow", "fbfollow", "facebook") or bool(
                       re.search(r"(?:^|//|\.)(?:facebook\.com|fb\.com|fb\.watch)(?:/|$)", val, re.I)
                   )
-                  is_vid = (not is_fb) and bool(re.search(r"/(?:video|photo)/\d+|vt\.tiktok\.com|vm\.tiktok\.com", val, re.I))
+                  is_tg = prefix in ("tg", "tg_member", "tgmember", "telegram") or bool(
+                      re.search(r"(?:^|//|\.)(?:t\.me|telegram\.me|telegram\.dog)(?:/|$)", val, re.I)
+                  )
+                  is_vid = (not is_fb) and (not is_tg) and bool(re.search(r"/(?:video|photo)/\d+|vt\.tiktok\.com|vm\.tiktok\.com", val, re.I))
                   if mode == "follow":
                       if prefix in ("like", "likes", "view", "views"):
                           continue
-                      if is_fb or (not is_vid) or prefix == "follow":
+                      if is_fb or is_tg or (not is_vid) or prefix == "follow":
                           out.append(s)
                   else:
-                      if is_fb or prefix == "follow":
+                      if is_fb or is_tg or prefix == "follow":
                           continue
                       if mode == "like" and prefix in ("view", "views"):
                           continue
@@ -128,7 +131,7 @@ jobs:
           echo "Lech pha khoi dong ${{ matrix.delay }}s cho ${{ matrix.worker }}..."
           sleep ${{ matrix.delay }}
 
-      - name: Run ${{ matrix.worker }} (${{ matrix.mode }} - 7 Web MAX SPEED)
+      - name: Run ${{ matrix.worker }} (${{ matrix.mode }} - 8 Web MAX SPEED)
         env:
           PYTHONUNBUFFERED: "1"
           PYTHONIOENCODING: "utf-8"

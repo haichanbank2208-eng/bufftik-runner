@@ -137,9 +137,10 @@ PROVIDERS = {
             "follow": "/en/free-tiktok-followers",
             "like": "/en/free-tiktok-likes",
             "fb_follow": "/en/free-facebook-followers",
+            "tg_member": "/en/free-telegram-channel-members",
         },
         "style": "bright_blue",
-        "kinds": ("follow", "like", "fb_follow"),
+        "kinds": ("follow", "like", "fb_follow", "tg_member"),
     },
     "smmpanel": {
         "name": "SmmPanel",
@@ -150,9 +151,10 @@ PROVIDERS = {
             "like": "/free-tiktok-likes",
             "view": "/free-tiktok-views",
             "fb_follow": "/free-facebook-followers",
+            "tg_member": "/free-telegram-members",
         },
         "style": "bright_cyan",
-        "kinds": ("follow", "like", "view", "fb_follow"),
+        "kinds": ("follow", "like", "view", "fb_follow", "tg_member"),
     },
     "junglesmm": {
         "name": "JungleSMM",
@@ -163,9 +165,20 @@ PROVIDERS = {
             "like": "/free-tiktok-likes",
             "view": "/free-tiktok-views",
             "fb_follow": "/free-facebook-followers",
+            "tg_member": "/free-telegram-members",
         },
         "style": "green",
-        "kinds": ("follow", "like", "view", "fb_follow"),
+        "kinds": ("follow", "like", "view", "fb_follow", "tg_member"),
+    },
+    "smm8": {
+        "name": "SMM8",
+        "short": "S8",
+        "base": "https://smm8.com",
+        "landings": {
+            "tg_member": "/free-telegram-members",
+        },
+        "style": "bright_white",
+        "kinds": ("tg_member",),
     },
 }
 STATE_FILE = "tik_state.json"
@@ -495,7 +508,7 @@ def split_entry_goal(raw: str) -> tuple[str, int, str]:
 
 def split_entry_prefix(raw: str) -> tuple[str | None, str]:
     s, _, _ = split_entry_goal(raw)
-    m = re.match(r"^(follow|like|likes|view|views|both|all|fb|fb_follow|fbfollow|facebook)\s*[:|]\s*(.+)$", s, re.I)
+    m = re.match(r"^(follow|like|likes|view|views|both|all|fb|fb_follow|fbfollow|facebook|tg|tg_member|tgmember|telegram)\s*[:|]\s*(.+)$", s, re.I)
     if not m:
         return None, s
     tag = m.group(1).lower()
@@ -507,6 +520,8 @@ def split_entry_prefix(raw: str) -> tuple[str | None, str]:
         tag = "both"
     elif tag in ("fb", "fb_follow", "fbfollow", "facebook"):
         tag = "fb_follow"
+    elif tag in ("tg", "tg_member", "tgmember", "telegram"):
+        tag = "tg_member"
     return tag, m.group(2).strip()
 
 
@@ -516,6 +531,69 @@ def is_facebook_entry(raw: str) -> bool:
         return True
     low = (s or "").lower()
     return bool(re.search(r"(?:^|//|\.)(?:facebook\.com|fb\.com|fb\.watch)(?:/|$)", low))
+
+
+def is_telegram_entry(raw: str) -> bool:
+    prefix, s = split_entry_prefix(raw)
+    if prefix == "tg_member":
+        return True
+    low = (s or "").lower()
+    return bool(re.search(r"(?:^|//|\.)(?:t\.me|telegram\.me|telegram\.dog)(?:/|$)", low))
+
+
+def clean_tg_target(v: str) -> tuple[str, str]:
+    """Chuẩn hoá link/username kênh hoặc nhóm Telegram -> (https://t.me/<slug>, <slug>)."""
+    _, raw = split_entry_prefix(v)
+    s = (raw or "").strip()
+    if not s:
+        return "", ""
+    if "://" not in s and not re.search(r"(?:t\.me|telegram\.me|telegram\.dog)", s, re.I):
+        slug = s.lstrip("@").strip().strip("/").split("?")[0]
+        return (f"https://t.me/{slug}", slug) if slug else ("", "")
+    if "://" not in s:
+        s = "https://" + s.lstrip("/")
+    try:
+        u = urlparse(s)
+    except Exception:
+        return s, s
+    parts = [p for p in (u.path or "").split("/") if p]
+    if not parts:
+        return s.split("?")[0], ""
+    if parts[0].lower() == "s" and len(parts) >= 2:
+        slug = parts[1]
+    else:
+        slug = parts[0]
+    slug = slug.lstrip("@").strip()
+    if not slug:
+        return s.split("?")[0], ""
+    return f"https://t.me/{slug}", slug
+
+
+def _tg_public_members(tg_url: str) -> tuple[int | None, bool]:
+    """Đọc số thành viên / subscribers công khai trực tiếp từ trang https://t.me/<channel>."""
+    if not tg_url:
+        return None, False
+    try:
+        r = requests.get(
+            tg_url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeout=10,
+            allow_redirects=True,
+        )
+        if not r.ok:
+            return None, False
+        txt = r.text or ""
+        m = re.search(r'class="tgme_page_extra"[^>]*>\s*([\d\s.,]+)\s*(?:subscribers?|members?)', txt, re.I)
+        if m:
+            digits = re.sub(r"[^\d]", "", m.group(1))
+            if digits:
+                return int(digits), True
+        return None, False
+    except Exception:
+        return None, False
 
 
 def clean_fb_target(v: str) -> tuple[str, str]:
@@ -617,7 +695,7 @@ def video_id(v: str) -> str:
 
 def is_video_entry(raw: str) -> bool:
     _, s = split_entry_prefix(raw)
-    if is_facebook_entry(raw):
+    if is_facebook_entry(raw) or is_telegram_entry(raw):
         return False
     low = s.lower()
     return bool(video_id(s) or re.search(r"/(?:video|photo)/", low) or "vt.tiktok.com" in low or "vm.tiktok.com" in low)
@@ -626,8 +704,12 @@ def is_video_entry(raw: str) -> bool:
 def detect_kinds(raw: str, mode: str, video_mode: str = "like") -> tuple[list[str], str]:
     prefix, cleaned = split_entry_prefix(raw)
     m = (mode or "auto").strip().lower()
+    if prefix == "tg_member" or is_telegram_entry(raw):
+        if m in ("like", "view", "like+view", "fb", "fb_follow"):
+            return [], cleaned
+        return ["tg_member"], cleaned
     if prefix == "fb_follow" or is_facebook_entry(raw):
-        if m in ("like", "view", "like+view"):
+        if m in ("like", "view", "like+view", "tg", "tg_member"):
             return [], cleaned
         return ["fb_follow"], cleaned
 
@@ -637,6 +719,8 @@ def detect_kinds(raw: str, mode: str, video_mode: str = "like") -> tuple[list[st
     if prefix in ("follow", "like", "view"):
         return [prefix], cleaned
 
+    if m in ("tg", "tg_member"):
+        return ["tg_member"], cleaned
     if m in ("fb", "fb_follow"):
         return [], cleaned
     if m == "follow":
@@ -664,6 +748,9 @@ def detect_kind(raw: str, mode: str, video_mode: str = "like") -> str:
 
 def target_key(raw: str, kind: str) -> str:
     _, cleaned = split_entry_prefix(raw)
+    if kind == "tg_member":
+        _, tg_id = clean_tg_target(cleaned)
+        return f"tg_member:{tg_id.lower()}"
     if kind == "fb_follow":
         _, fb_id = clean_fb_target(cleaned)
         return f"fb_follow:{fb_id.lower()}"
@@ -4539,6 +4626,7 @@ class ZefameTik(Tik):
         "follow": (228, "/en/free-tiktok-followers", 10, 86400),
         "like": (232, "/en/free-tiktok-likes", 10, 1800),
         "fb_follow": (244, "/en/free-facebook-followers", 10, 43200),
+        "tg_member": (249, "/en/free-telegram-channel-members", 30, 86400),
     }
 
     def __init__(
@@ -4604,8 +4692,10 @@ class ZefameTik(Tik):
         chk_params: dict = {"action": "check", "device": dev_uuid, "service": svc_id}
         if kind == "follow":
             chk_params["username"] = clean_name(username)
-        elif kind == "fb_follow":
+        elif kind in ("fb_follow", "tg_member"):
             chk_params["username"] = username
+            if kind == "tg_member":
+                chk_params["link"] = target_link
         else:
             chk_params["videoId"] = str(vid).strip()
 
@@ -4641,7 +4731,7 @@ class ZefameTik(Tik):
         }
         if kind == "follow":
             payload["username"] = clean_name(username)
-        elif kind == "fb_follow":
+        elif kind in ("fb_follow", "tg_member"):
             payload["username"] = username
         else:
             payload["videoId"] = str(vid).strip()
@@ -4685,6 +4775,10 @@ class ZefameTik(Tik):
         fb_url, fb_id = clean_fb_target(raw_url)
         return self._submit_zefame("fb_follow", fb_url or raw_url, username=fb_id)
 
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, tg_id = clean_tg_target(raw_url)
+        return self._submit_zefame("tg_member", tg_url or raw_url, username=tg_id)
+
     def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
         if kind != "like":
             raise ApiError(400, {"code": "unsupported", "message": "Zefame hiện chỉ bật Follow và Like"})
@@ -4707,6 +4801,7 @@ class SmmPanelTik(Tik):
         "like": ("free-tiktok-likes", 25, 86400),
         "view": ("free-tiktok-views", 25, 86400),
         "fb_follow": ("free-facebook-followers", 25, 86400),
+        "tg_member": ("free-telegram-members", 25, 86400),
     }
 
     def __init__(
@@ -4785,6 +4880,10 @@ class SmmPanelTik(Tik):
         fb_url, _ = clean_fb_target(raw_url)
         return self._submit_smmpanel("fb_follow", fb_url or raw_url)
 
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, _ = clean_tg_target(raw_url)
+        return self._submit_smmpanel("tg_member", tg_url or raw_url)
+
     def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
         if kind not in ("like", "view"):
             raise ApiError(400, {"code": "unsupported", "message": f"SmmPanel không hỗ trợ {kind}"})
@@ -4807,6 +4906,7 @@ class JungleSmmTik(Tik):
         "like": ("/free-tiktok-likes", "5353", 10, 86400),
         "view": ("/free-tiktok-views", "787", 100, 86400),
         "fb_follow": ("/free-facebook-followers", "2104", 10, 86400),
+        "tg_member": ("/free-telegram-members", "5068", 100, 86400),
     }
 
     def __init__(
@@ -4894,6 +4994,10 @@ class JungleSmmTik(Tik):
         fb_url, _ = clean_fb_target(raw_url)
         return self._submit_jungle("fb_follow", fb_url or raw_url)
 
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, _ = clean_tg_target(raw_url)
+        return self._submit_jungle("tg_member", tg_url or raw_url)
+
     def send_video(self, kind: str, username: str, aweme_id: str, amount: int = 0, raw_url: str = "") -> dict:
         if kind not in ("like", "view"):
             raise ApiError(400, {"code": "unsupported", "message": f"JungleSMM không hỗ trợ {kind}"})
@@ -4905,6 +5009,146 @@ class JungleSmmTik(Tik):
         else:
             target_url = f"https://www.tiktok.com/@x/video/{vid}"
         return self._submit_jungle(kind, target_url)
+
+
+class Smm8Tik(Tik):
+    """Client tăng Telegram Channel/Group Members (+50/lần) qua SMM8 (telegramadviser.com/api/, Cloudflare Turnstile)."""
+
+    API_BASE = "https://telegramadviser.com/api/"
+    DEFAULT_SITEKEY = "0x4AAAAAAFCkFTrkmjjC2_VR"
+    CODES = {
+        "tg_member": ("tgmember", "/free-telegram-members", 50, 1800),
+    }
+
+    def __init__(
+        self,
+        proxies: list[str] | None = None,
+        pool: int = 8,
+        timeout: int = 20,
+        hc_solver: TurnstileSolver | None = None,
+        proxy_rotate: float = 0.0,
+    ):
+        super().__init__(
+            base="https://smm8.com",
+            proxies=proxies,
+            pool=pool,
+            timeout=timeout,
+            provider="smm8",
+            landings={"follow": "/free-telegram-members", "tg_member": "/free-telegram-members"},
+            hc_solver=hc_solver,
+            proxy_rotate=proxy_rotate,
+        )
+        self._desktop_ua = (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+
+    def token(self, bad: str | None = None) -> str:
+        return "smm8-api"
+
+    def _solve_turnstile(self, sitekey: str, page_url: str, proxy: str | None = None) -> str:
+        solver = self.hc_solver
+        if solver is None or not solver.enabled:
+            raise RuntimeError("SMM8 cần Turnstile solver (--turnstile ez/camoufox/capmonster)")
+        hc_sem = HC_SEM
+        if hc_sem is not None and not _sem_acquire_stop(hc_sem):
+            raise RuntimeError("Đã dừng")
+        try:
+            return solver.solve(sitekey or self.DEFAULT_SITEKEY, page_url, "free_order", proxy=proxy)
+        except Exception as e:
+            raise RuntimeError(f"Không giải được Turnstile SMM8 ({solver.describe()}): {e}") from e
+        finally:
+            if hc_sem is not None:
+                hc_sem.release()
+
+    def send_tg_member(self, raw_url: str, amount: int = 0) -> dict:
+        tg_url, _ = clean_tg_target(raw_url)
+        code, page_path, default_qty, default_cd = self.CODES["tg_member"]
+        page_url = self.base + page_path
+        ep = self._pick_endpoint()
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": self._desktop_ua,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": self.base,
+                "Referer": page_url,
+            }
+        )
+        if ep.proxy:
+            s.proxies.update({"http": ep.proxy, "https": ep.proxy})
+
+        # Bước 1: Lấy cấu hình sitekey & cooldown mới nhất
+        sitekey = self.DEFAULT_SITEKEY
+        cd_sec = float(default_cd)
+        try:
+            r_cfg = s.post(self.API_BASE + "get", json={"code": code}, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+            d_cfg = r_cfg.json() if r_cfg.text else {}
+            if isinstance(d_cfg, dict) and d_cfg.get("success"):
+                sitekey = str(d_cfg.get("sitekey") or sitekey)
+                cd_min = float(d_cfg.get("cooldown") or 30)
+                cd_sec = max(1800.0, cd_min * 60.0)
+        except Exception:
+            pass
+
+        # Bước 2: Giải Turnstile và đăng ký ticket
+        ts_tok = self._solve_turnstile(sitekey, page_url, proxy=ep.proxy)
+        if STOP.is_set():
+            raise RuntimeError("Đã dừng")
+        try:
+            r_st = s.post(
+                self.API_BASE + "start",
+                json={"code": code, "link": tg_url or raw_url, "token": ts_tok},
+                timeout=(6.0, float(self.timeout)),
+            )
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng SMM8 start: {e}") from e
+
+        try:
+            d_st = r_st.json() if r_st.text else {}
+        except ValueError:
+            d_st = {}
+
+        if not (r_st.ok and isinstance(d_st, dict) and d_st.get("success") is True and d_st.get("ticket")):
+            err = str((d_st or {}).get("error") or (d_st or {}).get("message") or r_st.text[:160] or f"HTTP {r_st.status_code}")
+            low = err.lower()
+            if any(w in low for w in ("turnstile", "captcha", "security check", "token")):
+                raise RuntimeError(f"Không giải được Turnstile SMM8: {err}")
+            if any(w in low for w in ("wait", "cooldown", "limit", "already", "active order", "daily", "minute", "hour", "today")):
+                wait_s = _parse_wait_seconds(err, default_sec=max(cd_sec, 3600.0))
+                raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(1800.0, wait_s), "message": err}, err)
+            raise ApiError(r_st.status_code or 400, {"code": "smm8_error", "message": err}, err)
+
+        ticket = str(d_st["ticket"])
+        wait_timer = max(5, min(1500, int(d_st.get("wait") or 1200)))
+        say(f"SMM8 (TG): đã lấy vé, đếm ngược {human(wait_timer)} rồi tự chốt +50 mem -> {tg_url}", "info")
+        STOP.wait(wait_timer + 2.0)
+        if STOP.is_set():
+            raise RuntimeError("Đã dừng")
+
+        # Bước 3: Chốt đơn bằng ticket
+        try:
+            r_fin = s.post(self.API_BASE + "api", json={"ticket": ticket}, timeout=(6.0, float(self.timeout)))
+            self._inc_req()
+        except requests.RequestException as e:
+            raise RuntimeError(f"Lỗi mạng SMM8 finish: {e}") from e
+
+        try:
+            d_fin = r_fin.json() if r_fin.text else {}
+        except ValueError:
+            d_fin = {}
+        if r_fin.ok and isinstance(d_fin, dict) and d_fin.get("success") is True:
+            return {"status": "success", "delivery": {"amount": default_qty}, "next_at": time.time() + max(cd_sec, 3600.0)}
+
+        err2 = str((d_fin or {}).get("error") or (d_fin or {}).get("message") or r_fin.text[:160] or f"HTTP {r_fin.status_code}")
+        low2 = err2.lower()
+        if any(w in low2 for w in ("wait", "cooldown", "limit", "already", "active order", "daily", "minute", "hour", "today")):
+            wait_s = _parse_wait_seconds(err2, default_sec=max(cd_sec, 3600.0))
+            raise ApiError(429, {"code": "cooldown", "retry_at": time.time() + max(1800.0, wait_s), "message": err2}, err2)
+        raise ApiError(r_fin.status_code or 400, {"code": "smm8_final_error", "message": err2}, err2)
 
 
 # ---------- trạng thái & đọc đầu vào ----------
@@ -4999,7 +5243,7 @@ def target_goal_limit(t: dict, opts) -> tuple[int, str]:
     if g_val > 0 and g_mode in ("delta", "abs"):
         return g_val, g_mode
     kind = t.get("kind") or "follow"
-    if kind in ("follow", "fb_follow"):
+    if kind in ("follow", "fb_follow", "tg_member"):
         v = int(getattr(opts, "goal_fl", 0) or 0)
     elif kind == "like":
         v = int(getattr(opts, "goal_like", 0) or 0)
@@ -5138,6 +5382,15 @@ def new_task(raw: str, opts, saved: dict, provider: str = "tikfollowers", kind_o
         tid = target_key(cleaned_raw, "fb_follow")
         k = f"{tid}|{prov}"
         st = (saved.get(k) or {}) if use_saved else {}
+    elif kind == "tg_member":
+        tg_url, tg_id = clean_tg_target(cleaned_raw)
+        if not tg_id:
+            return None
+        cleaned_raw = tg_url or cleaned_raw
+        uname = tg_id
+        tid = target_key(cleaned_raw, "tg_member")
+        k = f"{tid}|{prov}"
+        st = (saved.get(k) or {}) if use_saved else {}
     else:
         tid = target_key(cleaned_raw, kind)
         vid = video_id(cleaned_raw)
@@ -5227,7 +5480,9 @@ def new_task(raw: str, opts, saved: dict, provider: str = "tikfollowers", kind_o
 
 
 def task_label(t: dict) -> str:
-    if t["kind"] == "fb_follow":
+    if t["kind"] == "tg_member":
+        base_lbl = f"TG:{t['username'] or t['raw'][:30]}"
+    elif t["kind"] == "fb_follow":
         base_lbl = f"FB:{t['username'] or t['raw'][:30]}"
     elif t["kind"] == "follow":
         base_lbl = f"@{t['username']}"
@@ -5258,12 +5513,13 @@ _KIND_UI = {
     "like": ("Like", "bold bright_magenta"),
     "view": ("View", "bold bright_yellow"),
     "fb_follow": ("FB FL", "bold bright_blue"),
+    "tg_member": ("TG MEM", "bold cyan"),
 }
 
 
-def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, int, int, int, int, int]:
+def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, int, int, int, int, int, int, int]:
     unique_targets: dict[str, tuple[str, int, bool]] = {}
-    api_by_kind = {"follow": 0, "like": 0, "view": 0, "fb_follow": 0}
+    api_by_kind = {"follow": 0, "like": 0, "view": 0, "fb_follow": 0, "tg_member": 0}
     dead_count = 0
     for t in tasks:
         if t.get("dead"):
@@ -5277,7 +5533,7 @@ def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, i
 
     real_by_kind = {
         k_name: sum(v for k, v, _ in unique_targets.values() if k == k_name)
-        for k_name in ("follow", "like", "view", "fb_follow")
+        for k_name in ("follow", "like", "view", "fb_follow", "tg_member")
     }
     total_targets = len(unique_targets)
     active_targets = sum(1 for _, _, alive in unique_targets.values() if alive)
@@ -5293,10 +5549,14 @@ def _aggregate_stats(tasks: list[dict]) -> tuple[int, int, int, int, int, int, i
         api_by_kind["view"],
         real_by_kind["fb_follow"],
         api_by_kind["fb_follow"],
+        real_by_kind["tg_member"],
+        api_by_kind["tg_member"],
     )
 
 
 def _target_display_name(t: dict) -> str:
+    if t["kind"] == "tg_member":
+        return f"tg:{t['username']}" if t.get("username") else (t.get("raw") or "")[:20]
     if t["kind"] == "fb_follow":
         return f"fb:{t['username']}" if t.get("username") else (t.get("raw") or "")[:20]
     if t["kind"] in ("like", "view"):
@@ -5378,6 +5638,8 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
         total_view_api,
         total_fb_real,
         total_fb_api,
+        total_tg_real,
+        total_tg_api,
     ) = _aggregate_stats(tasks)
     total_ok = sum(t["ok"] for t in tasks)
     total_req = sum(c.requests_made for c in clients.values())
@@ -5454,6 +5716,11 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
             if (total_fb_real > 0 or total_fb_api > 0 or any(x.get("kind") == "fb_follow" for x in tasks))
             else ()
         ),
+        *(
+            (("TG:", "TG: ", total_tg_real, total_tg_api, "bold cyan"),)
+            if (total_tg_real > 0 or total_tg_api > 0 or any(x.get("kind") == "tg_member" for x in tasks))
+            else ()
+        ),
     ):
         stats.append(s_sep, style="dim")
         stats.append(lbl_n if narrow else lbl_w, style="dim")
@@ -5474,7 +5741,7 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
     if "leofame" not in banner_provs and any(t.get("provider") == "leofame" for t in tasks):
         banner_provs.append("leofame")
     for p_key in banner_provs:
-        for k_sub in ("", "follow", "like", "view", "fb_follow"):
+        for k_sub in ("", "follow", "like", "view", "fb_follow", "tg_member"):
             pst = pause_snapshot.get(_pause_key(p_key, k_sub)) or {}
             p_until = pst.get("until", 0.0)
             if p_until > now:
@@ -5509,7 +5776,7 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
         padding=(0, 0) if narrow else (0, 1),
     )
 
-    kind_short_map = {"follow": "FL", "like": "LK", "view": "VW", "fb_follow": "FB"}
+    kind_short_map = {"follow": "FL", "like": "LK", "view": "VW", "fb_follow": "FB", "tg_member": "TG"}
     grouped_view = multi_web and not split_mode
     if grouped_view:
         prov_shorts = "/".join(PROVIDERS[p]["short"] for p in providers if p in PROVIDERS)
@@ -5756,7 +6023,7 @@ def build_dashboard(clients: dict[str, Tik], opts) -> Group:
 
 # ---------- xử lý từng mục tiêu ----------
 def need_resolve(t: dict) -> bool:
-    if t["kind"] in ("follow", "fb_follow"):
+    if t["kind"] in ("follow", "fb_follow", "tg_member"):
         return bool(t["username"] or t["raw"]) and not t.get("boot_checked")
     return t["kind"] in ("like", "view") and (not t["aweme_id"] or not t.get("boot_checked"))
 
@@ -5764,6 +6031,18 @@ def need_resolve(t: dict) -> bool:
 def resolve(cli: Tik, t: dict) -> None:
     t["phase"] = "resolve"
     t["look_tries"] += 1
+    if t["kind"] == "tg_member":
+        tg_url, _ = clean_tg_target(t["raw"])
+        fl, is_exact = _tg_public_members(tg_url or t["raw"])
+        if fl is not None:
+            apply_stat(t, fl, is_exact)
+            t["note"] = ""
+        t["boot_checked"] = True
+        with STATS_LOCK:
+            shared = TARGET_STATS.get(t.get("target_id") or t["key"])
+            if shared is not None:
+                shared["boot_checked"] = True
+        return
     if t["kind"] == "fb_follow":
         fb_url, fb_id = clean_fb_target(t["raw"])
         fl, is_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
@@ -5907,7 +6186,11 @@ def _trip_503_breaker(cli: Tik, kind: str = "", reason_tag: str = "503") -> floa
 
 def send_one(cli: Tik, t: dict, opts) -> None:
     kind = t["kind"]
-    unit = "follow FB" if kind == "fb_follow" else ("follow" if kind == "follow" else ("view" if kind == "view" else "like"))
+    unit = (
+        "mem TG"
+        if kind == "tg_member"
+        else ("follow FB" if kind == "fb_follow" else ("follow" if kind == "follow" else ("view" if kind == "view" else "like")))
+    )
     label = task_label(t)
 
     gate_fn = getattr(cli, "token_gate_until", None)
@@ -5920,7 +6203,12 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     if t["base_fl"] is None and not t.get("boot_checked"):
         t["phase"] = "resolve"
         t["boot_checked"] = True
-        if kind == "fb_follow":
+        if kind == "tg_member":
+            tg_url, _ = clean_tg_target(t["raw"])
+            pre, pre_exact = _tg_public_members(tg_url or t["raw"])
+            if pre is not None:
+                apply_stat(t, pre, pre_exact)
+        elif kind == "fb_follow":
             fb_url, _ = clean_fb_target(t["raw"])
             pre, pre_exact, resolved_url = _fb_public_followers(fb_url or t["raw"])
             if "/share/" in (t["raw"] or "").lower() and resolved_url and "/share/" not in resolved_url.lower():
@@ -5969,7 +6257,9 @@ def send_one(cli: Tik, t: dict, opts) -> None:
         say(f"Gửi {opts.amount or 'mặc định'} {unit} -> {label}", "send")
         pre_snapshot = t["cur_fl"] if t["cur_fl"] is not None else t["base_fl"]
         try:
-            if kind == "fb_follow":
+            if kind == "tg_member":
+                resp = cli.send_tg_member(t["raw"], opts.amount)
+            elif kind == "fb_follow":
                 resp = cli.send_fb_follow(t["raw"], opts.amount)
             elif kind == "follow":
                 resp = cli.send_follow(t["username"], opts.amount)
@@ -6182,7 +6472,7 @@ def send_one(cli: Tik, t: dict, opts) -> None:
     elif cli.provider == "leofame":
         t["verify_at"] = min(wake - 2.0, time.time() + 750.0) if (wake - time.time()) > 760.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 960.0) if (wake - time.time()) > 970.0 else 0.0
-    elif cli.provider in ("fameviso", "smmpanel", "junglesmm"):
+    elif cli.provider in ("fameviso", "smmpanel", "junglesmm", "smm8"):
         t["verify_at"] = min(wake - 2.0, time.time() + 120.0) if (wake - time.time()) > 130.0 else 0.0
         t["recheck_at"] = min(wake - 5.0, time.time() + 360.0) if (wake - time.time()) > 370.0 else 0.0
     elif cli.provider == "zefame":
@@ -6200,7 +6490,21 @@ def refresh_stat(cli: Tik, t: dict, is_final_verify: bool = False) -> None:
     label = task_label(t)
     pre = t.get("verify_pre") if is_final_verify else t.get("cur_fl")
     gave = t.get("verify_expected") or t.get("last_api") or 0
-    if kind == "fb_follow":
+    if kind == "tg_member":
+        tg_url, _ = clean_tg_target(t["raw"])
+        latest, is_exact = _tg_public_members(tg_url or t["raw"])
+        if latest is not None and apply_stat(t, latest, is_exact):
+            cur = t["cur_fl"]
+            if isinstance(pre, int) and isinstance(cur, int) and cur > pre:
+                gain = cur - pre
+                t["last_real"] = gain
+                say(f"{label}  thực +{gain} mem TG (Sau: {fmt_num(cur)} | API +{gave})", "ok")
+            elif is_final_verify:
+                t["last_real"] = 0
+                say(f"{label}  TG hiện tại: {fmt_num(cur)} (đang cập nhật tiếp)", "info")
+        elif is_final_verify:
+            say(f"{label}  API báo +{gave} mem TG (kênh không hiện số công khai)", "info")
+    elif kind == "fb_follow":
         fb_url, _ = clean_fb_target(t["raw"])
         latest, is_exact, _ = _fb_public_followers(fb_url or t["raw"])
         if latest is not None and apply_stat(t, latest, is_exact):
@@ -6489,7 +6793,7 @@ def run(clients: dict[str, Tik], opts) -> list[dict]:
 
 def summary(tasks: list[dict], requests_made: int) -> None:
     path = f"ket_qua_tik_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
-    _, _, _, total_follow_real, total_follow_api, total_like_real, total_like_api, total_view_real, total_view_api, total_fb_real, total_fb_api = _aggregate_stats(tasks)
+    _, _, _, total_follow_real, total_follow_api, total_like_real, total_like_api, total_view_real, total_view_api, total_fb_real, total_fb_api, total_tg_real, total_tg_api = _aggregate_stats(tasks)
     try:
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
@@ -6556,19 +6860,25 @@ def summary(tasks: list[dict], requests_made: int) -> None:
             f"[bold bright_green]FL thực tăng: +{total_follow_real:,}[/bold bright_green]  |  "
             f"[yellow]FL API báo: +{total_follow_api:,}[/yellow]  |  "
             f"[bold bright_blue]FB FL: +{total_fb_real:,} (API +{total_fb_api:,})[/bold bright_blue]  |  "
+            f"[bold cyan]TG Mem: +{total_tg_real:,} (API +{total_tg_api:,})[/bold cyan]  |  "
             f"[bold bright_cyan]Like thực tăng: +{total_like_real:,} (API +{total_like_api:,})[/bold bright_cyan]  |  "
             f"[bold bright_yellow]View thực tăng: +{total_view_real:,} (API +{total_view_api:,})[/bold bright_yellow]  |  "
             f"Tổng request: [bold]{requests_made}[/bold]  |  Đã lưu: [cyan]{path}[/cyan]"
         )
     else:
-        print(f"\nTỔNG KẾT\n{'loại':<8}{'web':<14}{'mục tiêu':<24}{'lần':>6}{'API':>10}{'Thực':>10}")
+        print(f"\nTỔNG KẾT\n{'loại':<10}{'web':<14}{'mục tiêu':<24}{'lần':>6}{'API':>10}{'Thực':>10}")
         for t in tasks:
-            target = f"fb:{t['username']}" if t["kind"] == "fb_follow" else (f"@{t['username']}" if t["kind"] == "follow" else (t["aweme_id"] or t["raw"]))
+            target = (
+                f"tg:{t['username']}"
+                if t["kind"] == "tg_member"
+                else (f"fb:{t['username']}" if t["kind"] == "fb_follow" else (f"@{t['username']}" if t["kind"] == "follow" else (t["aweme_id"] or t["raw"])))
+            )
             prov_n = t.get("provider_name") or "TikFollowers"
-            print(f"{t['kind']:<8}{prov_n:<14}{target[:22]:<24}{t['ok']:>6}{t['api_total']:>+10}{t['real_total']:>+10}")
+            print(f"{t['kind']:<10}{prov_n:<14}{target[:22]:<24}{t['ok']:>6}{t['api_total']:>+10}{t['real_total']:>+10}")
         print(
             f"FL thực tăng: +{total_follow_real} | FL API báo: +{total_follow_api} | "
             f"FB FL thực: +{total_fb_real} (API +{total_fb_api}) | "
+            f"TG Mem thực: +{total_tg_real} (API +{total_tg_api}) | "
             f"Like thực tăng: +{total_like_real} (API +{total_like_api}) | "
             f"View thực tăng: +{total_view_real} (API +{total_view_api}) | Tổng request: {requests_made} | Đã lưu: {path}"
         )
@@ -6578,11 +6888,11 @@ def resolve_web_providers(web_opt: str) -> list[str]:
     w = (web_opt or "ask").strip().lower()
     if w == "ask" and sys.stdin.isatty():
         print(
-            "Chọn chế độ web: [1] Cả 7 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel + JungleSMM)  "
-            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel  [8] JungleSMM"
+            "Chọn chế độ web: [1] Cả 8 web (TikFollowers + TikFames + Leofame + FameViso + Zefame + SmmPanel + JungleSMM + SMM8)  "
+            "[2] TikFollowers  [3] TikFames  [4] Leofame  [5] FameViso  [6] Zefame  [7] SmmPanel  [8] JungleSMM  [9] SMM8"
         )
         try:
-            ans = input("Chế độ [1/2/3/4/5/6/7/8] (1): ").strip().lower()
+            ans = input("Chế độ [1-9] (1): ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             ans = "1"
         if ans in ("2", "tikfollowers"):
@@ -6599,6 +6909,8 @@ def resolve_web_providers(web_opt: str) -> list[str]:
             w = "smmpanel"
         elif ans in ("8", "junglesmm"):
             w = "junglesmm"
+        elif ans in ("9", "smm8"):
+            w = "smm8"
         else:
             w = "all"
     if w in ("2", "tikfollowers"):
@@ -6615,7 +6927,9 @@ def resolve_web_providers(web_opt: str) -> list[str]:
         return ["smmpanel"]
     if w in ("8", "junglesmm"):
         return ["junglesmm"]
-    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm"]
+    if w in ("9", "smm8"):
+        return ["smm8"]
+    return ["tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8"]
 
 
 def resolve_video_mode(mode_opt: str, entries: list[str], video_mode_opt: str = "ask") -> str:
@@ -6646,9 +6960,9 @@ def main() -> int:
     ap.add_argument(
         "-m",
         "--mode",
-        choices=("auto", "follow", "like", "view", "like+view", "fb", "fb_follow"),
+        choices=("auto", "follow", "like", "view", "like+view", "fb", "fb_follow", "tg", "tg_member"),
         default="auto",
-        help="auto (TikTok+FB) / follow (TT+FB FL) / like / view / like+view / fb",
+        help="auto (TikTok+FB+TG) / follow (TT+FB+TG) / like / view / like+view / fb / tg",
     )
     ap.add_argument(
         "--video-mode",
@@ -6667,9 +6981,9 @@ def main() -> int:
     )
     ap.add_argument(
         "--web",
-        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "1", "2", "3", "4", "5", "6", "7", "8"),
+        choices=("ask", "all", "both", "tikfollowers", "tikfames", "leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8", "1", "2", "3", "4", "5", "6", "7", "8", "9"),
         default="ask",
-        help="all/both (cả 7 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel / junglesmm",
+        help="all/both (cả 8 web) / tikfollowers / tikfames / leofame / fameviso / zefame / smmpanel / junglesmm / smm8",
     )
     ap.add_argument("-u", "--user", help="username hoặc link TikTok (nhiều mục tiêu cách nhau dấu phẩy)")
     ap.add_argument("-f", "--file", default="", help=f"file danh sách mục tiêu (mặc định tự đọc {LIST_FILE} nếu có)")
@@ -6879,6 +7193,14 @@ def main() -> int:
                 proxy_rotate=opts.proxy_rotate,
             )
             continue
+        if prov == "smm8":
+            CLIENTS["smm8"] = Smm8Tik(
+                proxies=proxies,
+                pool=max(8, opts.concurrency * 2),
+                hc_solver=hc_solver,
+                proxy_rotate=opts.proxy_rotate,
+            )
+            continue
         cli = Tik(
             base=opts.base if (opts.base != BASE and len(opts.providers) == 1) else meta["base"],
             token=opts.token,
@@ -6921,7 +7243,7 @@ def main() -> int:
 
     for prov in opts.providers:
         meta = PROVIDERS[prov]
-        if prov in ("leofame", "fameviso", "zefame", "smmpanel", "junglesmm"):
+        if prov in ("leofame", "fameviso", "zefame", "smmpanel", "junglesmm", "smm8"):
             active_providers.append(prov)
             continue
         cli = tok_clients[prov]
